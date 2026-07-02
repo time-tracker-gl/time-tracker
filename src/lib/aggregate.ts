@@ -27,9 +27,8 @@ export function periodRange(
     return { from: dayKey(mon), to: dayKey(addDays(mon, 6)) };
   }
   if (period === 'monat') {
-    const first = new Date(today.getFullYear(), today.getMonth(), 1);
-    const last = new Date(today.getFullYear(), today.getMonth() + 1, 0);
-    return { from: dayKey(first), to: dayKey(last) };
+    // rolling 30-day window (today and the 29 days before), not the calendar month
+    return { from: dayKey(addDays(today, -29)), to: dayKey(today) };
   }
   if (period === 'jahr') {
     return { from: `${today.getFullYear()}-01-01`, to: `${today.getFullYear()}-12-31` };
