@@ -1418,7 +1418,7 @@ function DailyTasksView(props: {
           )}
 
           <div style={{ fontSize: 11, color: C.muted, marginTop: 2 }}>
-            Frist/Wicht: 1 = höchste (Frist 1 = sofort, Wicht 1 = very high) · Prio = Frist + Wicht · Spaltenkopf tippen zum Sortieren · Zeile tippen zum Bearbeiten.
+            Frist/Wichtigkeit: 1 = höchste (Frist 1 = sofort, Wichtigkeit 1 = very high) · Prio = Frist + Wichtigkeit · Spaltenkopf tippen zum Sortieren · Zeile tippen zum Bearbeiten.
           </div>
         </>
       )}
