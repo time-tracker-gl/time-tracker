@@ -890,7 +890,7 @@ function ReportView(props: {
                 </div>
                 <div style={{ fontSize: 11, color: C.muted, marginTop: 3, display: 'flex', flexWrap: 'wrap', gap: 8, fontVariantNumeric: 'tabular-nums' }}>
                   <span>{projName(t.projectId)}{t.projectId && projById.get(t.projectId)?.archived ? ' (entfernt)' : ''}</span>
-                  <span>· Wicht {t.importance + 1}</span>
+                  <span>· Wichtigkeit {t.importance + 1}</span>
                   <span>· Plan {fmtDur(t.plannedMin)}{t.actualMin != null ? ` · Ist ${fmtDur(t.actualMin)}` : ''}</span>
                   {t.completedAt && <span>· {fmtDayShort(t.completedAt)}</span>}
                 </div>
