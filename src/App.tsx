@@ -1331,6 +1331,9 @@ function DailyTasksView(props: {
                       ) : null;
                     })()}
                     {t.title}
+                    {t.photo && (
+                      <span title="Foto vorhanden" aria-label="Foto vorhanden" style={{ marginLeft: 5, fontSize: 11 }}>📷</span>
+                    )}
                     {(() => {
                       const items = (t.checklist ?? []).filter((c) => c.text.trim() !== '');
                       if (items.length === 0) return null;
@@ -1346,13 +1349,6 @@ function DailyTasksView(props: {
                         src={t.drawing}
                         alt="Skizze"
                         style={{ display: 'block', marginTop: 4, maxWidth: '100%', height: 28, objectFit: 'contain', objectPosition: 'left', border: '1px solid #EAEDEF' }}
-                      />
-                    )}
-                    {t.photo && (
-                      <img
-                        src={t.photo}
-                        alt="Foto"
-                        style={{ display: 'block', marginTop: 4, height: 28, objectFit: 'cover', objectPosition: 'left', border: '1px solid #EAEDEF' }}
                       />
                     )}
                   </td>
