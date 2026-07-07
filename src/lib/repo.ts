@@ -159,6 +159,7 @@ interface DbTodo {
   urgency: number;
   importance: number;
   drawing?: string | null;
+  photo?: string | null;
   zug?: boolean | null;
   archived?: boolean | null;
   checklist?: ChecklistItem[] | null;
@@ -180,6 +181,7 @@ export async function loadTodos(): Promise<Todo[]> {
     urgency: t.urgency,
     importance: t.importance,
     drawing: t.drawing ?? null,
+    photo: t.photo ?? null,
     zug: t.zug ?? false,
     archived: t.archived ?? false,
     checklist: t.checklist ?? [],
@@ -198,23 +200,27 @@ export async function syncTodos(todos: Todo[]): Promise<void> {
     if (error) throw error;
   }
   if (todos.length) {
-    const { error } = await supabase.from('todos').upsert(
-      todos.map((t) => ({
-        id: t.id,
-        title: t.title,
-        category: t.category,
-        project_id: t.projectId,
-        planned_min: t.plannedMin,
-        actual_min: t.actualMin ?? null,
-        completed_at: t.completedAt ?? null,
-        urgency: t.urgency,
-        importance: t.importance,
-        drawing: t.drawing,
-        zug: t.zug,
-        archived: t.archived,
-        checklist: t.checklist ?? [],
-      })),
-    );
+    const rows = todos.map((t) => ({
+      id: t.id,
+      title: t.title,
+      category: t.category,
+      project_id: t.projectId,
+      planned_min: t.plannedMin,
+      actual_min: t.actualMin ?? null,
+      completed_at: t.completedAt ?? null,
+      urgency: t.urgency,
+      importance: t.importance,
+      drawing: t.drawing,
+      photo: t.photo ?? null,
+      zug: t.zug,
+      archived: t.archived,
+      checklist: t.checklist ?? [],
+    }));
+    let { error } = await supabase.from('todos').upsert(rows);
+    // on a DB that predates the photo column, retry without it so saving keeps working
+    if (error && /photo/.test(error.message)) {
+      ({ error } = await supabase.from('todos').upsert(rows.map(({ photo: _photo, ...r }) => r)));
+    }
     if (error) throw error;
   }
 }

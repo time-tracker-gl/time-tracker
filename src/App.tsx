@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type CSSProperties } from 'react';
 import type { ChecklistItem, Gap, Project, ReportPeriod, Segment, Tab, TileLayout, Todo, TodoCategory } from './types';
 import { C, PALETTE } from './theme';
 import { fmtClock, fmtDur, nowMinutes } from './lib/time';
@@ -143,7 +143,7 @@ function dataSignature(projects: Project[], segments: Segment[], todos: Todo[]):
   return JSON.stringify({
     p: projects.map((p) => [p.id, p.code ?? '', p.name, p.color, p.category, p.sort, p.archived ?? false]),
     s: segments.map((s) => [s.id, s.pid, s.start, s.end, s.activity, s.plannedEnd ?? null, s.checklist ?? [], s.todoId ?? null]),
-    t: todos.map((t) => [t.id, t.title, t.category, t.projectId, t.plannedMin, t.actualMin ?? null, t.completedAt ?? null, t.urgency, t.importance, t.drawing, t.zug, t.archived, t.checklist ?? []]),
+    t: todos.map((t) => [t.id, t.title, t.category, t.projectId, t.plannedMin, t.actualMin ?? null, t.completedAt ?? null, t.urgency, t.importance, t.drawing, t.photo ?? null, t.zug, t.archived, t.checklist ?? []]),
   });
 }
 
@@ -1348,6 +1348,13 @@ function DailyTasksView(props: {
                         style={{ display: 'block', marginTop: 4, maxWidth: '100%', height: 28, objectFit: 'contain', objectPosition: 'left', border: '1px solid #EAEDEF' }}
                       />
                     )}
+                    {t.photo && (
+                      <img
+                        src={t.photo}
+                        alt="Foto"
+                        style={{ display: 'block', marginTop: 4, height: 28, objectFit: 'cover', objectPosition: 'left', border: '1px solid #EAEDEF' }}
+                      />
+                    )}
                   </td>
                   <td style={taskNumCell}>{fmtDur(t.plannedMin)}</td>
                   <td style={taskNumCell} title={URGENCY_LABELS[t.urgency]}>{t.urgency + 1}</td>
@@ -1457,6 +1464,31 @@ function TaskPill({ text, on, onClick, grow }: { text: string; on: boolean; onCl
   );
 }
 
+/** Downscale a captured photo to max 1280px and re-encode as JPEG so the data
+ *  URL stays small enough for the todos row and the localStorage fallback. */
+function compressPhoto(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const max = 1280;
+      const scale = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+      const w = Math.max(1, Math.round(img.naturalWidth * scale));
+      const h = Math.max(1, Math.round(img.naturalHeight * scale));
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) { reject(new Error('canvas')); return; }
+      ctx.drawImage(img, 0, 0, w, h);
+      resolve(canvas.toDataURL('image/jpeg', 0.75));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('decode')); };
+    img.src = url;
+  });
+}
+
 /* ======================= TASK EDITOR ======================= */
 function TodoSheet(props: {
   initial: Todo | null;
@@ -1474,10 +1506,28 @@ function TodoSheet(props: {
   const [urgency, setUrgency] = useState(initial?.urgency ?? 2);
   const [importance, setImportance] = useState(initial?.importance ?? 2);
   const [zug, setZug] = useState<boolean>(initial?.zug ?? false);
+  const [photo, setPhoto] = useState<string | null>(initial?.photo ?? null);
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [photoZoom, setPhotoZoom] = useState(false);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
   const [checklist, setChecklist] = useState<ChecklistItem[]>(
     initial?.checklist && initial.checklist.length ? initial.checklist.map((c) => ({ ...c })) : emptyChecklist(),
   );
   const [confirmDelete, setConfirmDelete] = useState(false);
+
+  async function onPickPhoto(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = ''; // allow re-selecting the same file
+    if (!file) return;
+    setPhotoBusy(true);
+    try {
+      setPhoto(await compressPhoto(file));
+    } catch {
+      // keep the previous photo if decoding fails
+    } finally {
+      setPhotoBusy(false);
+    }
+  }
 
   // The category is fully determined by the (now mandatory) project.
   const selProject = projectId ? projects.find((p) => p.id === projectId) ?? null : null;
@@ -1496,6 +1546,7 @@ function TodoSheet(props: {
       urgency,
       importance,
       drawing: initial?.drawing ?? null,
+      photo,
       zug,
       archived: initial?.archived ?? false,
       checklist,
@@ -1520,6 +1571,7 @@ function TodoSheet(props: {
       urgency,
       importance,
       drawing: null,
+      photo: null,
       zug,
       archived: false,
       actualMin: null,
@@ -1666,6 +1718,36 @@ function TodoSheet(props: {
           >
             {zug ? '✓ ' : ''}Im Zug erledigbar
           </button>
+
+          {label('Foto')}
+          <input ref={photoInputRef} type="file" accept="image/*" capture="environment" onChange={onPickPhoto} style={{ display: 'none' }} />
+          {photo ? (
+            <div>
+              <img
+                src={photo}
+                alt="Foto zur Aufgabe"
+                onClick={() => setPhotoZoom(true)}
+                style={{ display: 'block', maxWidth: '100%', maxHeight: 180, objectFit: 'contain', objectPosition: 'left', border: '1px solid #E1E5E8', cursor: 'zoom-in' }}
+              />
+              <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
+                <button type="button" onClick={() => photoInputRef.current?.click()} disabled={photoBusy} style={{ padding: '7px 12px', background: C.lt2, color: C.dk1, fontSize: 12, fontWeight: 700 }}>
+                  {photoBusy ? 'Verarbeite …' : 'Neu aufnehmen'}
+                </button>
+                <button type="button" onClick={() => setPhoto(null)} style={{ padding: '7px 12px', background: 'transparent', color: C.critical, fontSize: 12, fontWeight: 700 }}>
+                  Foto entfernen
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button type="button" onClick={() => photoInputRef.current?.click()} disabled={photoBusy} style={{ padding: '8px 14px', fontSize: 12, fontWeight: 700, border: '1px solid #D5DBDF', background: C.lt1, color: '#5E7184', cursor: 'pointer' }}>
+              {photoBusy ? 'Verarbeite …' : '📷 Foto aufnehmen'}
+            </button>
+          )}
+          {photoZoom && photo && (
+            <div onClick={() => setPhotoZoom(false)} style={{ position: 'fixed', inset: 0, background: 'rgba(14,23,33,.85)', zIndex: 40, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'zoom-out' }}>
+              <img src={photo} alt="Foto zur Aufgabe" style={{ maxWidth: '94vw', maxHeight: '94vh', objectFit: 'contain' }} />
+            </div>
+          )}
 
           <div style={{ display: 'flex', gap: 10, marginTop: 22 }}>
             <button type="button" onClick={onClose} style={{ flex: 1, padding: 13, background: C.lt2, color: C.dk1, fontSize: 14, fontWeight: 700 }}>Abbrechen</button>

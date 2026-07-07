@@ -67,6 +67,8 @@ export interface Todo {
   importance: number;
   /** optional hand-drawn sketch as a PNG data URL (no recognition) */
   drawing: string | null;
+  /** optional photo as a JPEG data URL, downscaled client-side on capture */
+  photo?: string | null;
   /** can be done "on the train" – highlighted in the lists */
   zug: boolean;
   /** archived (e.g. after "Erledigt") – kept in storage but hidden from lists */
