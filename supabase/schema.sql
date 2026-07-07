@@ -75,6 +75,7 @@ create table if not exists public.todos (
   urgency     integer not null default 2,             -- 0 (sofort) … 5 (später)
   importance  integer not null default 2,             -- 0 (very high) … 4 (very low)
   drawing     text,                                    -- optional hand-drawn sketch (PNG data URL)
+  photo       text,                                    -- optional photo (JPEG data URL, downscaled client-side)
   zug         boolean not null default false,          -- can be done "on the train"
   archived    boolean not null default false,          -- hidden from lists after "Erledigt"
   checklist   jsonb not null default '[]'::jsonb,       -- sub-activities (synced with booking detail)
@@ -88,6 +89,7 @@ alter table public.todos add column if not exists archived boolean not null defa
 alter table public.todos add column if not exists checklist jsonb not null default '[]'::jsonb;
 alter table public.todos add column if not exists actual_min integer;
 alter table public.todos add column if not exists completed_at text;
+alter table public.todos add column if not exists photo text;
 
 create index if not exists todos_user_idx on public.todos (user_id, created_at);
 
