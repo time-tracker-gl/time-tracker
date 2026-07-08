@@ -46,8 +46,9 @@ export type Tab = 'report' | 'tasks' | 'admin';
 export type TodoCategory = 'projekt' | 'akquise' | 'intern';
 
 /** A "Daily Task" / ToDo the user wants to get done today.
- *  urgency 0..5 (sofort … später), importance 0..4 (very high … very low);
- *  the list is sorted ascending by (urgency + importance). */
+ *  urgency is a stable option id (0..6; semantic order sofort … später lives in
+ *  URGENCY_ORDER), importance 0..4 (very high … very low); the list is sorted
+ *  ascending by (urgency rank + importance). */
 export interface Todo {
   id: string;
   title: string;

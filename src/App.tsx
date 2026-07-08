@@ -19,7 +19,18 @@ import {
 
 /** Daily-Task option labels (ascending order = ascending value). */
 const DURATION_OPTIONS = [2, 5, 15, 20, 30, 45, 60];
-const URGENCY_LABELS = ['sofort', 'max 2 Std', 'heute', '2 Tage', 'diese Woche', 'später'];
+/** Index = stored urgency value. Values are stable IDs – new options are
+ *  appended here and slotted into URGENCY_ORDER, so existing tasks keep their
+ *  stored numbers ('morgen' = 6 came after 'später' = 5). */
+const URGENCY_LABELS = ['sofort', 'max 2 Std', 'heute', '2 Tage', 'diese Woche', 'später', 'morgen'];
+/** Semantic order of the urgency values (soonest first) – drives the pills in
+ *  the editor, the Frist column and the priority. */
+const URGENCY_ORDER = [0, 1, 2, 6, 3, 4, 5];
+/** Rank of an urgency value within URGENCY_ORDER (0 = most urgent). */
+function urgencyRank(u: number): number {
+  const i = URGENCY_ORDER.indexOf(u);
+  return i < 0 ? URGENCY_ORDER.length - 1 : i;
+}
 const IMPORTANCE_LABELS = ['very high', 'high', 'medium', 'low', 'very low'];
 const CATEGORY_LABELS: Record<TodoCategory, string> = {
   projekt: 'Projekt',
@@ -1179,9 +1190,9 @@ function DailyTasksView(props: {
   const keyVal: Record<TaskSortKey, (t: Todo) => number | string> = {
     title: (t) => t.title.toLowerCase(),
     dauer: (t) => t.plannedMin,
-    urgency: (t) => t.urgency,
+    urgency: (t) => urgencyRank(t.urgency),
     importance: (t) => t.importance,
-    prio: (t) => t.urgency + t.importance,
+    prio: (t) => urgencyRank(t.urgency) + t.importance,
   };
   const cmp = (a: Todo, b: Todo) => {
     // 2-minute tasks are always pinned to the top, regardless of the chosen sort
@@ -1353,9 +1364,9 @@ function DailyTasksView(props: {
                     )}
                   </td>
                   <td style={taskNumCell}>{fmtDur(t.plannedMin)}</td>
-                  <td style={taskNumCell} title={URGENCY_LABELS[t.urgency]}>{t.urgency + 1}</td>
+                  <td style={taskNumCell} title={URGENCY_LABELS[t.urgency]}>{urgencyRank(t.urgency) + 1}</td>
                   <td style={taskNumCell} title={IMPORTANCE_LABELS[t.importance]}>{t.importance + 1}</td>
-                  <td style={{ ...taskNumCell, color: C.dk1, fontWeight: 700 }}>{t.urgency + t.importance + 2}</td>
+                  <td style={{ ...taskNumCell, color: C.dk1, fontWeight: 700 }}>{urgencyRank(t.urgency) + t.importance + 2}</td>
                   <td style={{ ...taskCellStyle, padding: '6px 2px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
                       {startButton(t)}
@@ -1686,8 +1697,8 @@ function TodoSheet(props: {
 
           {label('Fristigkeit')}
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-            {URGENCY_LABELS.map((u, i) => (
-              <TaskPill key={u} text={u} on={urgency === i} onClick={() => setUrgency(i)} />
+            {URGENCY_ORDER.map((v) => (
+              <TaskPill key={v} text={URGENCY_LABELS[v]} on={urgency === v} onClick={() => setUrgency(v)} />
             ))}
           </div>
 
