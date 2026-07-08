@@ -72,7 +72,7 @@ create table if not exists public.todos (
   planned_min integer not null default 0,             -- planned duration in minutes
   actual_min  integer,                                 -- actually needed minutes (focus countdown); null = not timed
   completed_at text,                                    -- day the task was completed (YYYY-MM-DD)
-  urgency     integer not null default 2,             -- 0 (sofort) … 5 (später)
+  urgency     integer not null default 2,             -- stable option id (0 sofort … 5 später, 6 morgen; order in app code)
   importance  integer not null default 2,             -- 0 (very high) … 4 (very low)
   drawing     text,                                    -- optional hand-drawn sketch (PNG data URL)
   photo       text,                                    -- optional photo (JPEG data URL, downscaled client-side)
