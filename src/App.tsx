@@ -81,6 +81,8 @@ const SEED_SEGMENTS: Segment[] = [
 ];
 
 const STORAGE_KEY = 'rpc-zeiterfassung-v1';
+/** Chosen Daily-Tasks display mode (categories vs. one priority list). */
+const TASK_LIST_MODE_KEY = 'rpc-zeiterfassung-tasklist-mode-v1';
 /** Persists the running focus countdown so it survives reloads / app restarts:
  *  the actually-needed time is measured from this absolute start timestamp. */
 const RUN_STORAGE_KEY = 'rpc-zeiterfassung-run-v1';
@@ -1186,6 +1188,12 @@ function DailyTasksView(props: {
   const provisional = s.todos.filter((t) => !t.archived && t.title.trim() === '');
   const [sortKey, setSortKey] = useState<TaskSortKey>('prio');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+  // display mode: grouped by category vs. one flat list sorted by priority
+  const [listMode, setListMode] = useState<'kategorien' | 'liste'>(() => (localStorage.getItem(TASK_LIST_MODE_KEY) === 'liste' ? 'liste' : 'kategorien'));
+  function switchMode(m: 'kategorien' | 'liste') {
+    setListMode(m);
+    try { localStorage.setItem(TASK_LIST_MODE_KEY, m); } catch { /* private mode etc. */ }
+  }
 
   const keyVal: Record<TaskSortKey, (t: Todo) => number | string> = {
     title: (t) => t.title.toLowerCase(),
@@ -1301,18 +1309,13 @@ function DailyTasksView(props: {
     </button>
   );
 
-  // "concrete" tasks (with a title) are grouped by category; title-less ones are provisional
-  const categoryTable = (cat: TodoCategory) => {
-    const rows = s.todos.filter((t) => !t.archived && safeCategory(t.category) === cat && t.title.trim() !== '').sort(cmp);
-    return (
-      <div key={cat} style={{ marginBottom: 22 }}>
-        <div style={{ fontSize: 11, letterSpacing: '.12em', textTransform: 'uppercase', color: C.accent1, fontWeight: 700, marginBottom: 8 }}>
-          {CATEGORY_LABELS[cat]} <span style={{ color: C.muted }}>({rows.length})</span>
-        </div>
-        {rows.length === 0 ? (
-          <div style={{ fontSize: 12, color: C.muted, padding: '2px 0 4px' }}>Keine Aufgaben.</div>
-        ) : (
-          <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' }}>
+  // "concrete" tasks (with a title) are shown in the tables; title-less ones are provisional
+  const concrete = s.todos.filter((t) => !t.archived && t.title.trim() !== '');
+
+  /** The sortable task table; withCategory prefixes each title with its
+   *  category (used by the flat priority list). */
+  const taskTable = (rows: Todo[], withCategory: boolean) => (
+    <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' }}>
             <colgroup>
               <col style={{ width: '30%' }} />
               <col style={{ width: '14%' }} />
@@ -1341,6 +1344,7 @@ function DailyTasksView(props: {
                         <div style={{ fontSize: 10, fontWeight: 500, color: C.muted, marginBottom: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{pname}</div>
                       ) : null;
                     })()}
+                    {withCategory && <span style={{ color: C.muted, fontWeight: 500 }}>{CATEGORY_LABELS[safeCategory(t.category)]} · </span>}
                     {t.title}
                     {t.photo && (
                       <span title="Foto vorhanden" aria-label="Foto vorhanden" style={{ marginLeft: 5, fontSize: 11 }}>📷</span>
@@ -1377,10 +1381,33 @@ function DailyTasksView(props: {
               ))}
             </tbody>
           </table>
+  );
+
+  const categoryTable = (cat: TodoCategory) => {
+    const rows = concrete.filter((t) => safeCategory(t.category) === cat).sort(cmp);
+    return (
+      <div key={cat} style={{ marginBottom: 22 }}>
+        <div style={{ fontSize: 11, letterSpacing: '.12em', textTransform: 'uppercase', color: C.accent1, fontWeight: 700, marginBottom: 8 }}>
+          {CATEGORY_LABELS[cat]} <span style={{ color: C.muted }}>({rows.length})</span>
+        </div>
+        {rows.length === 0 ? (
+          <div style={{ fontSize: 12, color: C.muted, padding: '2px 0 4px' }}>Keine Aufgaben.</div>
+        ) : (
+          taskTable(rows, false)
         )}
       </div>
     );
   };
+
+  const modeBar = (
+    <div style={{ display: 'flex', border: '1px solid #D5DBDF', background: C.lt2, overflow: 'hidden', marginBottom: 18 }}>
+      {([['kategorien', 'Kategorien'], ['liste', 'Priorität']] as const).map(([k, lbl]) => (
+        <button key={k} type="button" onClick={() => switchMode(k)} style={{ flex: '1 1 auto', padding: '8px 3px', fontSize: 12, fontWeight: 700, textAlign: 'center', color: listMode === k ? C.lt1 : '#5E7184', background: listMode === k ? C.accent1 : 'transparent' }}>
+          {lbl}
+        </button>
+      ))}
+    </div>
+  );
 
   return (
     <section style={{ padding: '18px 20px 36px' }}>
@@ -1400,7 +1427,19 @@ function DailyTasksView(props: {
         <div style={{ fontSize: 13, color: C.muted, padding: '8px 0' }}>Noch keine Aufgaben – lege mit „+ Aufgabe" eine an.</div>
       ) : (
         <>
-          {(['projekt', 'akquise', 'intern'] as TodoCategory[]).map((c) => categoryTable(c))}
+          {modeBar}
+
+          {listMode === 'kategorien' ? (
+            (['projekt', 'akquise', 'intern'] as TodoCategory[]).map((c) => categoryTable(c))
+          ) : (
+            <div style={{ marginBottom: 22 }}>
+              {concrete.length === 0 ? (
+                <div style={{ fontSize: 12, color: C.muted, padding: '2px 0 4px' }}>Keine Aufgaben.</div>
+              ) : (
+                taskTable(concrete.slice().sort(cmp), true)
+              )}
+            </div>
+          )}
 
           {provisional.length > 0 && (
             <div style={{ marginBottom: 22 }}>
