@@ -1340,11 +1340,11 @@ function DailyTasksView(props: {
                   <td style={{ ...taskCellStyle, color: C.dk1, fontWeight: 700 }}>
                     {(() => {
                       const pname = t.projectId ? s.projects.find((p) => p.id === t.projectId)?.name : null;
-                      return pname ? (
-                        <div style={{ fontSize: 10, fontWeight: 500, color: C.muted, marginBottom: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{pname}</div>
+                      const info = [...(withCategory ? [CATEGORY_LABELS[safeCategory(t.category)]] : []), ...(pname ? [pname] : [])];
+                      return info.length ? (
+                        <div style={{ fontSize: 10, fontWeight: 500, color: C.muted, marginBottom: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{info.join(' · ')}</div>
                       ) : null;
                     })()}
-                    {withCategory && <span style={{ color: C.muted, fontWeight: 500 }}>{CATEGORY_LABELS[safeCategory(t.category)]} · </span>}
                     {t.title}
                     {t.photo && (
                       <span title="Foto vorhanden" aria-label="Foto vorhanden" style={{ marginLeft: 5, fontSize: 11 }}>📷</span>
