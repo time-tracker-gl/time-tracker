@@ -1,5 +1,5 @@
 import { supabase } from './supabase';
-import type { ChecklistItem, DaySegment, Project, Segment, Todo, TodoCategory } from '../types';
+import type { ChecklistItem, DaySegment, Project, Segment, Todo, TodoCategory, TodoLogEntry } from '../types';
 
 /** Local (not UTC) date as YYYY-MM-DD, used as the booking "day". */
 export function localISODate(d = new Date()): string {
@@ -163,6 +163,7 @@ interface DbTodo {
   zug?: boolean | null;
   archived?: boolean | null;
   checklist?: ChecklistItem[] | null;
+  log?: TodoLogEntry[] | null;
 }
 
 export async function loadTodos(): Promise<Todo[]> {
@@ -185,6 +186,7 @@ export async function loadTodos(): Promise<Todo[]> {
     zug: t.zug ?? false,
     archived: t.archived ?? false,
     checklist: t.checklist ?? [],
+    log: t.log ?? [],
   }));
 }
 
@@ -200,7 +202,7 @@ export async function syncTodos(todos: Todo[]): Promise<void> {
     if (error) throw error;
   }
   if (todos.length) {
-    const rows = todos.map((t) => ({
+    let rows: Record<string, unknown>[] = todos.map((t) => ({
       id: t.id,
       title: t.title,
       category: t.category,
@@ -215,11 +217,17 @@ export async function syncTodos(todos: Todo[]): Promise<void> {
       zug: t.zug,
       archived: t.archived,
       checklist: t.checklist ?? [],
+      log: t.log ?? [],
     }));
     let { error } = await supabase.from('todos').upsert(rows);
-    // on a DB that predates the photo column, retry without it so saving keeps working
-    if (error && /photo/.test(error.message)) {
-      ({ error } = await supabase.from('todos').upsert(rows.map(({ photo: _photo, ...r }) => r)));
+    // On a DB that predates newer columns (photo, log): drop the missing column
+    // named in the "42703 undefined_column" error and retry, so saving keeps working.
+    for (let attempt = 0; attempt < 2 && error && error.code === '42703'; attempt++) {
+      const m = /column (?:"?todos"?\.)?"?(\w+)"?/i.exec(error.message);
+      if (!m) break;
+      const col = m[1];
+      rows = rows.map((r) => { const { [col]: _drop, ...rest } = r; return rest; });
+      ({ error } = await supabase.from('todos').upsert(rows));
     }
     if (error) throw error;
   }
