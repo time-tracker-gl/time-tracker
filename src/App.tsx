@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ChangeEvent, type CSSProperties } from 'react';
-import type { ChecklistItem, Gap, Project, ReportPeriod, Segment, Tab, TileLayout, Todo, TodoCategory } from './types';
+import type { ChecklistItem, Gap, Project, ReportPeriod, Segment, Tab, TileLayout, Todo, TodoCategory, TodoLogEntry } from './types';
 import { C, PALETTE } from './theme';
 import { fmtClock, fmtDur, nowMinutes } from './lib/time';
 import { periodRange } from './lib/aggregate';
@@ -110,7 +110,7 @@ function isoDate(d: Date): string {
   return d.toISOString().slice(0, 10);
 }
 
-/** Compact up/down reorder button (used in both checklists). */
+/** Compact square icon button (reorder/delete in the maintenance view). */
 function moveBtnStyle(color: string, bg: string, disabled: boolean): CSSProperties {
   return {
     flex: '0 0 auto',
@@ -127,28 +127,10 @@ function moveBtnStyle(color: string, bg: string, disabled: boolean): CSSProperti
   };
 }
 
-/** Swap a list item with its neighbour (returns a new array). */
-function moveItem<T>(arr: T[], i: number, dir: -1 | 1): T[] {
-  const j = i + dir;
-  if (j < 0 || j >= arr.length) return arr;
-  const next = arr.slice();
-  [next[i], next[j]] = [next[j], next[i]];
-  return next;
-}
-
 /** Stable reorder of a checklist: open items keep their order at the top, done
  *  items sink to the end (also keeping their relative order). */
 function sinkDone(cl: ChecklistItem[]): ChecklistItem[] {
   return [...cl.filter((c) => !c.done), ...cl.filter((c) => c.done)];
-}
-
-/** Three empty checklist rows for a fresh project detail view. */
-function emptyChecklist(): ChecklistItem[] {
-  return [
-    { text: '', done: false },
-    { text: '', done: false },
-    { text: '', done: false },
-  ];
 }
 
 /** Compact signature of the persisted data, used to avoid redundant cloud writes. */
@@ -156,7 +138,7 @@ function dataSignature(projects: Project[], segments: Segment[], todos: Todo[]):
   return JSON.stringify({
     p: projects.map((p) => [p.id, p.code ?? '', p.name, p.color, p.category, p.sort, p.archived ?? false]),
     s: segments.map((s) => [s.id, s.pid, s.start, s.end, s.activity, s.plannedEnd ?? null, s.checklist ?? [], s.todoId ?? null]),
-    t: todos.map((t) => [t.id, t.title, t.category, t.projectId, t.plannedMin, t.actualMin ?? null, t.completedAt ?? null, t.urgency, t.importance, t.drawing, t.photo ?? null, t.zug, t.archived, t.checklist ?? []]),
+    t: todos.map((t) => [t.id, t.title, t.category, t.projectId, t.plannedMin, t.actualMin ?? null, t.completedAt ?? null, t.urgency, t.importance, t.drawing, t.photo ?? null, t.zug, t.archived, t.checklist ?? [], t.log ?? []]),
   });
 }
 
@@ -525,15 +507,9 @@ export default function App() {
     setState((s) => ({ todos: s.todos.filter((t) => t.id !== id) }));
     setTodoSheet(null);
   }
-  /** Promote a sub-activity of the open task into a new standalone task. Adds the
-   *  new task and (for an already-saved parent) persists its trimmed checklist,
-   *  so the editor stays open and nothing is duplicated on cancel. */
-  function promoteSubtask(parentId: string | null, newTask: Todo, parentChecklist: ChecklistItem[]) {
-    setState((s) => {
-      let todos = s.todos.concat([newTask]);
-      if (parentId) todos = todos.map((t) => (t.id === parentId ? { ...t, checklist: parentChecklist } : t));
-      return { todos };
-    });
+  /** Append a confirmed log entry to an already-saved task (newest first). */
+  function addTodoLog(id: string, entry: TodoLogEntry) {
+    setState((s) => ({ todos: s.todos.map((t) => (t.id === id ? { ...t, log: [entry, ...(t.log ?? [])] } : t)) }));
   }
   /** "Erledigt" from the ToDo list (without timing): move the task to the archive. */
   function archiveTodo(id: string) {
@@ -719,7 +695,7 @@ export default function App() {
             projects={s.projects}
             onSave={saveTodo}
             onDelete={todoSheet === 'new' ? undefined : () => deleteTodo(todoSheet.id)}
-            onPromoteSub={(newTask, parentChecklist) => promoteSubtask(todoSheet === 'new' ? null : todoSheet.id, newTask, parentChecklist)}
+            onAddLog={addTodoLog}
             onClose={() => setTodoSheet(null)}
           />
         )}
@@ -1510,6 +1486,15 @@ function TaskPill({ text, on, onClick, grow }: { text: string; on: boolean; onCl
   );
 }
 
+/** Time of a log entry: "HH:MM" for today, otherwise with the short date. */
+function fmtLogTime(iso: string): string {
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return '';
+  const time = d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+  if (localISODate(d) === localISODate()) return time;
+  return d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' }) + ' ' + time;
+}
+
 /** Downscale a captured photo to max 1280px and re-encode as JPEG so the data
  *  URL stays small enough for the todos row and the localStorage fallback. */
 function compressPhoto(file: File): Promise<string> {
@@ -1541,11 +1526,12 @@ function TodoSheet(props: {
   projects: Project[];
   onSave: (t: Todo) => void;
   onDelete?: () => void;
-  /** Promote a sub-activity to its own task (new task + parent's updated checklist). */
-  onPromoteSub?: (newTask: Todo, parentChecklist: ChecklistItem[]) => void;
+  /** Persist a confirmed log entry immediately (already-saved tasks only), so
+   *  it survives even if the sheet is closed without "Speichern". */
+  onAddLog?: (todoId: string, entry: TodoLogEntry) => void;
   onClose: () => void;
 }) {
-  const { initial, projects, onSave, onDelete, onPromoteSub, onClose } = props;
+  const { initial, projects, onSave, onDelete, onAddLog, onClose } = props;
   const [title, setTitle] = useState(initial?.title ?? '');
   const [projectId, setProjectId] = useState<string | null>(initial?.projectId ?? null);
   const [plannedMin, setPlannedMin] = useState(initial?.plannedMin ?? 30);
@@ -1556,10 +1542,20 @@ function TodoSheet(props: {
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoZoom, setPhotoZoom] = useState(false);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
-  const [checklist, setChecklist] = useState<ChecklistItem[]>(
-    initial?.checklist && initial.checklist.length ? initial.checklist.map((c) => ({ ...c })) : emptyChecklist(),
-  );
+  const [log, setLog] = useState<TodoLogEntry[]>(initial?.log ? initial.log.map((e) => ({ ...e })) : []);
+  const [logText, setLogText] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+
+  /** Confirm the typed log entry: prepend it (newest first), clear the input
+   *  for the next entry and persist it right away for already-saved tasks. */
+  function addLog() {
+    const text = logText.trim();
+    if (!text) return;
+    const entry: TodoLogEntry = { at: new Date().toISOString(), text };
+    setLog((l) => [entry, ...l]);
+    setLogText('');
+    if (initial && onAddLog) onAddLog(initial.id, entry);
+  }
 
   async function onPickPhoto(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -1595,37 +1591,14 @@ function TodoSheet(props: {
       photo,
       zug,
       archived: initial?.archived ?? false,
-      checklist,
+      // sub-activities are no longer captured here – existing ones pass through
+      checklist: initial?.checklist ?? [],
+      log,
     };
   }
   function save() {
     if (!canSave) return;
     onSave(current());
-  }
-  /** Turn sub-activity i into its own task: copy the parent's data (but not its
-   *  sub-activities) and remove the row from this task. */
-  function promoteSub(i: number) {
-    const text = (checklist[i]?.text ?? '').trim();
-    if (!text || !onPromoteSub) return;
-    const rest = checklist.filter((_, idx) => idx !== i);
-    const newTask: Todo = {
-      id: 't' + Date.now(),
-      title: text,
-      category: effectiveCategory,
-      projectId,
-      plannedMin,
-      urgency,
-      importance,
-      drawing: null,
-      photo: null,
-      zug,
-      archived: false,
-      actualMin: null,
-      completedAt: null,
-      checklist: emptyChecklist(),
-    };
-    setChecklist(rest);
-    onPromoteSub(newTask, rest);
   }
 
   const label = (txt: string) => (
@@ -1685,47 +1658,35 @@ function TodoSheet(props: {
           {label('Aufgabe')}
           <textarea value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Was ist zu tun?" style={{ width: '100%', height: 64, resize: 'none', border: '1px solid #D5DBDF', padding: '11px 12px', fontSize: 15, lineHeight: 1.4, color: C.dk1, outline: 'none', background: C.lt2, userSelect: 'text', WebkitUserSelect: 'text' }} />
 
-          {label('Aktivitäten')}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            {checklist.map((it, i, arr) => (
-              <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <input
-                  type="checkbox"
-                  checked={it.done}
-                  onChange={() => setChecklist((cl) => sinkDone(cl.map((c, idx) => (idx === i ? { ...c, done: !c.done } : c))))}
-                  style={{ width: 18, height: 18, flex: '0 0 auto' }}
-                />
-                <input
-                  type="text"
-                  value={it.text}
-                  onChange={(e) => setChecklist((cl) => cl.map((c, idx) => (idx === i ? { ...c, text: e.target.value } : c)))}
-                  placeholder="Subaktivität …"
-                  style={{ flex: '1 1 auto', minWidth: 0, border: '1px solid #D5DBDF', padding: '8px 10px', fontSize: 14, color: C.dk1, background: C.lt2, outline: 'none', textDecoration: it.done ? 'line-through' : 'none', userSelect: 'text', WebkitUserSelect: 'text' }}
-                />
-                <button type="button" onClick={() => setChecklist((cl) => moveItem(cl, i, -1))} disabled={i === 0} style={moveBtnStyle(C.dk1, C.lt2, i === 0)}>
-                  ▲
-                </button>
-                <button type="button" onClick={() => setChecklist((cl) => moveItem(cl, i, 1))} disabled={i === arr.length - 1} style={moveBtnStyle(C.dk1, C.lt2, i === arr.length - 1)}>
-                  ▼
-                </button>
-                {onPromoteSub && (
-                  <button type="button" onClick={() => promoteSub(i)} disabled={it.text.trim() === ''} title="Zu eigener Aufgabe machen" style={moveBtnStyle(C.accent1, C.lt2, it.text.trim() === '')}>
-                    ↗
-                  </button>
-                )}
-                <button type="button" onClick={() => setChecklist((cl) => cl.filter((_, idx) => idx !== i))} title="Subaktivität löschen" style={moveBtnStyle(C.critical, C.lt2, false)}>
-                  ✕
-                </button>
-              </div>
-            ))}
+          {label('Log')}
+          <div style={{ display: 'flex', gap: 6 }}>
+            <input
+              type="text"
+              value={logText}
+              onChange={(e) => setLogText(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') addLog(); }}
+              placeholder="Was wurde gemacht?"
+              style={{ flex: '1 1 auto', minWidth: 0, border: '1px solid #D5DBDF', padding: '8px 10px', fontSize: 14, color: C.dk1, background: C.lt2, outline: 'none', userSelect: 'text', WebkitUserSelect: 'text' }}
+            />
+            <button
+              type="button"
+              onClick={addLog}
+              disabled={logText.trim() === ''}
+              style={{ flex: '0 0 auto', padding: '8px 14px', background: logText.trim() === '' ? '#C7CFD4' : C.accent1, color: C.lt1, fontSize: 12, fontWeight: 700, cursor: logText.trim() === '' ? 'not-allowed' : 'pointer' }}
+            >
+              OK
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => setChecklist((cl) => [{ text: '', done: false }, ...cl])}
-            style={{ marginTop: 8, padding: '7px 12px', background: C.lt2, color: C.dk1, fontSize: 12, fontWeight: 700 }}
-          >
-            + Aktivität
-          </button>
+          {log.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 10 }}>
+              {log.map((e, i) => (
+                <div key={i} style={{ display: 'flex', alignItems: 'baseline', gap: 8, fontSize: 13, lineHeight: 1.4 }}>
+                  <span style={{ flex: '0 0 auto', color: C.muted, fontSize: 11, fontVariantNumeric: 'tabular-nums' }}>{fmtLogTime(e.at)}</span>
+                  <span style={{ color: C.dk1, overflowWrap: 'anywhere' }}>{e.text}</span>
+                </div>
+              ))}
+            </div>
+          )}
 
           {label('Geplante Dauer (Minuten)')}
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>

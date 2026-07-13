@@ -19,6 +19,12 @@ export interface ChecklistItem {
   done: boolean;
 }
 
+/** One action the user noted on a task ("Log"); at = ISO datetime of creation. */
+export interface TodoLogEntry {
+  at: string;
+  text: string;
+}
+
 /** A booking ("Buchung"/"Segment"): a contiguous interval on a project.
  *  start/end are minutes since midnight (0…1440). */
 export interface Segment {
@@ -74,8 +80,11 @@ export interface Todo {
   zug: boolean;
   /** archived (e.g. after "Erledigt") – kept in storage but hidden from lists */
   archived: boolean;
-  /** sub-activities; carried into the booking detail and kept in sync with it */
+  /** sub-activities (legacy – no longer captured in the editor, but old data
+   *  stays visible in the countdown panel and list badge) */
   checklist: ChecklistItem[];
+  /** actions the user logged on this task, newest first */
+  log?: TodoLogEntry[];
 }
 export type TileLayout = 'grid' | 'sized' | 'list';
 export type ReportPeriod = 'heute' | 'woche' | 'monat' | 'jahr' | 'zeitraum';
