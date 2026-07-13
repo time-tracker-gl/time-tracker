@@ -1486,13 +1486,13 @@ function TaskPill({ text, on, onClick, grow }: { text: string; on: boolean; onCl
   );
 }
 
-/** Time of a log entry: "HH:MM" for today, otherwise with the short date. */
+/** Date + time of a log entry, e.g. "13.07.2026 14:32". */
 function fmtLogTime(iso: string): string {
   const d = new Date(iso);
   if (isNaN(d.getTime())) return '';
+  const date = d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric' });
   const time = d.toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
-  if (localISODate(d) === localISODate()) return time;
-  return d.toLocaleDateString('de-DE', { day: '2-digit', month: '2-digit' }) + ' ' + time;
+  return `${date} ${time}`;
 }
 
 /** Downscale a captured photo to max 1280px and re-encode as JPEG so the data
