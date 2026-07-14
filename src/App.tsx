@@ -511,6 +511,18 @@ export default function App() {
   function addTodoLog(id: string, entry: TodoLogEntry) {
     setState((s) => ({ todos: s.todos.map((t) => (t.id === id ? { ...t, log: [entry, ...(t.log ?? [])] } : t)) }));
   }
+  /** Remove one log entry (matched by timestamp + text) from a saved task. */
+  function deleteTodoLog(id: string, entry: TodoLogEntry) {
+    setState((s) => ({
+      todos: s.todos.map((t) => {
+        if (t.id !== id) return t;
+        const log = (t.log ?? []).slice();
+        const i = log.findIndex((e) => e.at === entry.at && e.text === entry.text);
+        if (i >= 0) log.splice(i, 1);
+        return { ...t, log };
+      }),
+    }));
+  }
   /** "Erledigt" from the ToDo list (without timing): move the task to the archive. */
   function archiveTodo(id: string) {
     setState((s) => ({ todos: s.todos.map((t) => (t.id === id ? { ...t, archived: true, completedAt: localISODate() } : t)) }));
@@ -696,6 +708,7 @@ export default function App() {
             onSave={saveTodo}
             onDelete={todoSheet === 'new' ? undefined : () => deleteTodo(todoSheet.id)}
             onAddLog={addTodoLog}
+            onDeleteLog={deleteTodoLog}
             onClose={() => setTodoSheet(null)}
           />
         )}
@@ -1529,9 +1542,11 @@ function TodoSheet(props: {
   /** Persist a confirmed log entry immediately (already-saved tasks only), so
    *  it survives even if the sheet is closed without "Speichern". */
   onAddLog?: (todoId: string, entry: TodoLogEntry) => void;
+  /** Persist a log-entry deletion immediately (already-saved tasks only). */
+  onDeleteLog?: (todoId: string, entry: TodoLogEntry) => void;
   onClose: () => void;
 }) {
-  const { initial, projects, onSave, onDelete, onAddLog, onClose } = props;
+  const { initial, projects, onSave, onDelete, onAddLog, onDeleteLog, onClose } = props;
   const [title, setTitle] = useState(initial?.title ?? '');
   const [projectId, setProjectId] = useState<string | null>(initial?.projectId ?? null);
   const [plannedMin, setPlannedMin] = useState(initial?.plannedMin ?? 30);
@@ -1555,6 +1570,13 @@ function TodoSheet(props: {
     setLog((l) => [entry, ...l]);
     setLogText('');
     if (initial && onAddLog) onAddLog(initial.id, entry);
+  }
+  /** Remove a log entry; persisted right away for already-saved tasks. */
+  function deleteLog(i: number) {
+    const entry = log[i];
+    if (!entry) return;
+    setLog((l) => l.filter((_, idx) => idx !== i));
+    if (initial && onDeleteLog) onDeleteLog(initial.id, entry);
   }
 
   async function onPickPhoto(e: ChangeEvent<HTMLInputElement>) {
@@ -1682,7 +1704,16 @@ function TodoSheet(props: {
               {log.map((e, i) => (
                 <div key={i} style={{ display: 'flex', alignItems: 'baseline', gap: 8, fontSize: 13, lineHeight: 1.4 }}>
                   <span style={{ flex: '0 0 auto', color: C.muted, fontSize: 11, fontVariantNumeric: 'tabular-nums' }}>{fmtLogTime(e.at)}</span>
-                  <span style={{ color: C.dk1, overflowWrap: 'anywhere' }}>{e.text}</span>
+                  <span style={{ flex: '1 1 auto', color: C.dk1, overflowWrap: 'anywhere' }}>{e.text}</span>
+                  <button
+                    type="button"
+                    onClick={() => deleteLog(i)}
+                    title="Log-Eintrag löschen"
+                    aria-label="Log-Eintrag löschen"
+                    style={{ flex: '0 0 auto', alignSelf: 'center', width: 24, height: 24, padding: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', background: 'transparent', color: C.critical, fontSize: 13, fontWeight: 700, cursor: 'pointer' }}
+                  >
+                    ✕
+                  </button>
                 </div>
               ))}
             </div>
