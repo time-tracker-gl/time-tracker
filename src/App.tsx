@@ -1175,12 +1175,19 @@ function DailyTasksView(props: {
 }) {
   const { state: s, countdown, runningId, onAdd, onEdit, onStart, onComplete } = props;
   const provisional = s.todos.filter((t) => !t.archived && t.title.trim() === '');
-  const [sortKey, setSortKey] = useState<TaskSortKey>('prio');
+  const [sortKey, setSortKey] = useState<TaskSortKey>(() => (localStorage.getItem(TASK_LIST_MODE_KEY) === 'frist' ? 'urgency' : 'prio'));
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
-  // display mode: grouped by category vs. one flat list sorted by priority
-  const [listMode, setListMode] = useState<'kategorien' | 'liste'>(() => (localStorage.getItem(TASK_LIST_MODE_KEY) === 'liste' ? 'liste' : 'kategorien'));
-  function switchMode(m: 'kategorien' | 'liste') {
+  // display mode: grouped by category vs. one flat list (sorted by priority or urgency)
+  type TaskListMode = 'kategorien' | 'liste' | 'frist';
+  const [listMode, setListMode] = useState<TaskListMode>(() => {
+    const stored = localStorage.getItem(TASK_LIST_MODE_KEY);
+    return stored === 'liste' || stored === 'frist' ? stored : 'kategorien';
+  });
+  function switchMode(m: TaskListMode) {
     setListMode(m);
+    // the flat modes come with their matching default sort (columns stay clickable)
+    if (m === 'liste') { setSortKey('prio'); setSortDir('asc'); }
+    if (m === 'frist') { setSortKey('urgency'); setSortDir('asc'); }
     try { localStorage.setItem(TASK_LIST_MODE_KEY, m); } catch { /* private mode etc. */ }
   }
 
@@ -1390,7 +1397,7 @@ function DailyTasksView(props: {
 
   const modeBar = (
     <div style={{ display: 'flex', border: '1px solid #D5DBDF', background: C.lt2, overflow: 'hidden', marginBottom: 18 }}>
-      {([['kategorien', 'Kategorien'], ['liste', 'Priorität']] as const).map(([k, lbl]) => (
+      {([['kategorien', 'Kategorien'], ['liste', 'Priorität'], ['frist', 'Fristigkeit']] as const).map(([k, lbl]) => (
         <button key={k} type="button" onClick={() => switchMode(k)} style={{ flex: '1 1 auto', padding: '8px 3px', fontSize: 12, fontWeight: 700, textAlign: 'center', color: listMode === k ? C.lt1 : '#5E7184', background: listMode === k ? C.accent1 : 'transparent' }}>
           {lbl}
         </button>
