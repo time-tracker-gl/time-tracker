@@ -4,6 +4,7 @@ import { C, PALETTE } from './theme';
 import { fmtClock, fmtDur, nowMinutes } from './lib/time';
 import { periodRange } from './lib/aggregate';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
+import { GOAL_INITIATIVES, GOAL_PILLARS } from './goals';
 import { Login } from './components/Login';
 import { SetPassword } from './components/SetPassword';
 import {
@@ -138,7 +139,7 @@ function dataSignature(projects: Project[], segments: Segment[], todos: Todo[]):
   return JSON.stringify({
     p: projects.map((p) => [p.id, p.code ?? '', p.name, p.color, p.category, p.sort, p.archived ?? false]),
     s: segments.map((s) => [s.id, s.pid, s.start, s.end, s.activity, s.plannedEnd ?? null, s.checklist ?? [], s.todoId ?? null]),
-    t: todos.map((t) => [t.id, t.title, t.category, t.projectId, t.plannedMin, t.actualMin ?? null, t.completedAt ?? null, t.urgency, t.importance, t.drawing, t.photo ?? null, t.zug, t.archived, t.checklist ?? [], t.log ?? []]),
+    t: todos.map((t) => [t.id, t.title, t.category, t.projectId, t.plannedMin, t.actualMin ?? null, t.completedAt ?? null, t.urgency, t.importance, t.drawing, t.photo ?? null, t.zug, t.archived, t.checklist ?? [], t.log ?? [], t.goalId ?? null]),
   });
 }
 
@@ -1177,16 +1178,18 @@ function DailyTasksView(props: {
   const provisional = s.todos.filter((t) => !t.archived && t.title.trim() === '');
   const [sortKey, setSortKey] = useState<TaskSortKey>(() => (localStorage.getItem(TASK_LIST_MODE_KEY) === 'frist' ? 'urgency' : 'prio'));
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
-  // display mode: grouped by category vs. one flat list (sorted by priority or urgency)
-  type TaskListMode = 'kategorien' | 'liste' | 'frist';
+  // display mode: grouped by category, one flat list (priority/urgency) or grouped by 2026 goal
+  type TaskListMode = 'kategorien' | 'liste' | 'frist' | 'ziele';
   const [listMode, setListMode] = useState<TaskListMode>(() => {
     const stored = localStorage.getItem(TASK_LIST_MODE_KEY);
-    return stored === 'liste' || stored === 'frist' ? stored : 'kategorien';
+    return stored === 'liste' || stored === 'frist' || stored === 'ziele' ? stored : 'kategorien';
   });
+  // goals mode: also show initiatives without any assigned task
+  const [showAllGoals, setShowAllGoals] = useState(false);
   function switchMode(m: TaskListMode) {
     setListMode(m);
     // the flat modes come with their matching default sort (columns stay clickable)
-    if (m === 'liste') { setSortKey('prio'); setSortDir('asc'); }
+    if (m === 'liste' || m === 'ziele') { setSortKey('prio'); setSortDir('asc'); }
     if (m === 'frist') { setSortKey('urgency'); setSortDir('asc'); }
     try { localStorage.setItem(TASK_LIST_MODE_KEY, m); } catch { /* private mode etc. */ }
   }
@@ -1395,9 +1398,65 @@ function DailyTasksView(props: {
     );
   };
 
+  /** Tasks grouped by 2026 goal: pillar → initiative → tasks. Initiatives
+   *  without tasks are hidden unless "Alle Ziele anzeigen" is on; tasks whose
+   *  goalId is unset (or unknown) stay visible in "Ohne Ziel" at the end. */
+  const goalSection = () => {
+    const byInitiative = new Map<string, Todo[]>(GOAL_INITIATIVES.map((g) => [g.id, []]));
+    const unassigned: Todo[] = [];
+    for (const t of concrete) {
+      const list = t.goalId ? byInitiative.get(t.goalId) : undefined;
+      if (list) list.push(t);
+      else unassigned.push(t);
+    }
+    return (
+      <>
+        <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 16 }}>
+          <TaskPill text="Alle Ziele anzeigen" on={showAllGoals} onClick={() => setShowAllGoals((v) => !v)} />
+        </div>
+        {GOAL_PILLARS.map((pillar) => {
+          const inis = GOAL_INITIATIVES.filter((g) => g.pillarId === pillar.id && (showAllGoals || byInitiative.get(g.id)!.length > 0));
+          if (inis.length === 0) return null;
+          return (
+            <div key={pillar.id} style={{ marginBottom: 26 }}>
+              <div style={{ fontSize: 12, letterSpacing: '.1em', textTransform: 'uppercase', color: C.lt1, fontWeight: 700, background: pillar.color, padding: '7px 10px', marginBottom: 12 }}>
+                {pillar.name}
+              </div>
+              {inis.map((g) => {
+                const rows = byInitiative.get(g.id)!.slice().sort(cmp);
+                return (
+                  <div key={g.id} style={{ marginBottom: 16 }}>
+                    <div style={{ fontSize: 11, fontWeight: 700, color: pillar.color, lineHeight: 1.4, borderLeft: '3px solid ' + pillar.color, paddingLeft: 8, marginBottom: 6 }}>
+                      {g.name} <span style={{ color: C.muted }}>({rows.length})</span>
+                    </div>
+                    {rows.length === 0 ? (
+                      <div style={{ fontSize: 12, color: C.muted, padding: '2px 0 4px' }}>Keine Aufgaben.</div>
+                    ) : (
+                      taskTable(rows, true)
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })}
+        <div style={{ marginBottom: 22 }}>
+          <div style={{ fontSize: 11, letterSpacing: '.12em', textTransform: 'uppercase', color: C.accent1, fontWeight: 700, marginBottom: 8 }}>
+            Ohne Ziel <span style={{ color: C.muted }}>({unassigned.length})</span>
+          </div>
+          {unassigned.length === 0 ? (
+            <div style={{ fontSize: 12, color: C.muted, padding: '2px 0 4px' }}>Alle Aufgaben sind einem Ziel zugeordnet.</div>
+          ) : (
+            taskTable(unassigned.slice().sort(cmp), true)
+          )}
+        </div>
+      </>
+    );
+  };
+
   const modeBar = (
     <div style={{ display: 'flex', border: '1px solid #D5DBDF', background: C.lt2, overflow: 'hidden', marginBottom: 18 }}>
-      {([['kategorien', 'Kategorien'], ['liste', 'Priorität'], ['frist', 'Fristigkeit']] as const).map(([k, lbl]) => (
+      {([['kategorien', 'Kategorien'], ['liste', 'Priorität'], ['frist', 'Fristigkeit'], ['ziele', 'Ziele']] as const).map(([k, lbl]) => (
         <button key={k} type="button" onClick={() => switchMode(k)} style={{ flex: '1 1 auto', padding: '8px 3px', fontSize: 12, fontWeight: 700, textAlign: 'center', color: listMode === k ? C.lt1 : '#5E7184', background: listMode === k ? C.accent1 : 'transparent' }}>
           {lbl}
         </button>
@@ -1427,6 +1486,8 @@ function DailyTasksView(props: {
 
           {listMode === 'kategorien' ? (
             (['projekt', 'akquise', 'intern'] as TodoCategory[]).map((c) => categoryTable(c))
+          ) : listMode === 'ziele' ? (
+            goalSection()
           ) : (
             <div style={{ marginBottom: 22 }}>
               {concrete.length === 0 ? (
@@ -1560,6 +1621,7 @@ function TodoSheet(props: {
   const [urgency, setUrgency] = useState(initial?.urgency ?? 2);
   const [importance, setImportance] = useState(initial?.importance ?? 2);
   const [zug, setZug] = useState<boolean>(initial?.zug ?? false);
+  const [goalId, setGoalId] = useState<string | null>(initial?.goalId ?? null);
   const [photo, setPhoto] = useState<string | null>(initial?.photo ?? null);
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoZoom, setPhotoZoom] = useState(false);
@@ -1623,6 +1685,7 @@ function TodoSheet(props: {
       // sub-activities are no longer captured here – existing ones pass through
       checklist: initial?.checklist ?? [],
       log,
+      goalId,
     };
   }
   function save() {
@@ -1683,6 +1746,27 @@ function TodoSheet(props: {
           {!selProject && (
             <div style={{ fontSize: 11, color: C.critical, marginTop: 6 }}>Pflichtfeld – die Aufgabe wird der Kategorie des Projekts zugeordnet.</div>
           )}
+
+          {label('Ziel 2026')}
+          <select
+            value={goalId ?? ''}
+            onChange={(e) => setGoalId(e.target.value || null)}
+            style={{ width: '100%', border: '1px solid #D5DBDF', padding: '11px 12px', fontSize: 14, color: C.dk1, background: C.lt2, outline: 'none' }}
+          >
+            <option value="">— Kein Ziel —</option>
+            {GOAL_PILLARS.map((pillar) => (
+              <optgroup key={pillar.id} label={pillar.name}>
+                {GOAL_INITIATIVES.filter((g) => g.pillarId === pillar.id).map((g) => (
+                  <option key={g.id} value={g.id}>{g.name}</option>
+                ))}
+              </optgroup>
+            ))}
+            {goalId && !GOAL_INITIATIVES.some((g) => g.id === goalId) && (
+              <optgroup label="Unbekannt">
+                <option value={goalId}>({goalId})</option>
+              </optgroup>
+            )}
+          </select>
 
           {label('Aufgabe')}
           <textarea value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Was ist zu tun?" style={{ width: '100%', height: 64, resize: 'none', border: '1px solid #D5DBDF', padding: '11px 12px', fontSize: 15, lineHeight: 1.4, color: C.dk1, outline: 'none', background: C.lt2, userSelect: 'text', WebkitUserSelect: 'text' }} />

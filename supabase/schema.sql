@@ -80,6 +80,7 @@ create table if not exists public.todos (
   archived    boolean not null default false,          -- hidden from lists after "Erledigt"
   checklist   jsonb not null default '[]'::jsonb,       -- sub-activities (legacy; no longer captured)
   log         jsonb not null default '[]'::jsonb,       -- logged actions [{at, text}], newest first
+  goal_id     text,                                      -- 2026 goal initiative id (see src/goals.ts); null = not assigned
   created_at  timestamptz not null default now()
 );
 
@@ -92,6 +93,7 @@ alter table public.todos add column if not exists actual_min integer;
 alter table public.todos add column if not exists completed_at text;
 alter table public.todos add column if not exists photo text;
 alter table public.todos add column if not exists log jsonb not null default '[]'::jsonb;
+alter table public.todos add column if not exists goal_id text;
 
 create index if not exists todos_user_idx on public.todos (user_id, created_at);
 
