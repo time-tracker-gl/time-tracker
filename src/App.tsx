@@ -1723,6 +1723,15 @@ function GoalsView(props: {
       else next.add(id);
       return next;
     });
+  // expanded initiatives; collapsed by default (name, counts & priority stay visible)
+  const [expandedInis, setExpandedInis] = useState<Set<string>>(() => new Set());
+  const toggleIni = (id: string) =>
+    setExpandedInis((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
 
   const initiativeBlock = (ini: Initiative, removed: boolean, color: string) => {
     const rows = (byInitiative.get(ini.id) ?? []).slice().sort(prioCmp);
@@ -1730,9 +1739,11 @@ function GoalsView(props: {
       .slice()
       .sort((a, b) => (a.completedAt ?? '') < (b.completedAt ?? '') ? 1 : -1);
     const doneOpen = showDone.has(ini.id);
+    const iniOpen = expandedInis.has(ini.id);
     return (
-      <div key={ini.id} style={{ marginBottom: 18, borderLeft: '3px solid ' + (removed ? '#C7CFD4' : color), paddingLeft: 10 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+      <div key={ini.id} style={{ marginBottom: iniOpen ? 18 : 10, borderLeft: '3px solid ' + (removed ? '#C7CFD4' : color), paddingLeft: 10 }}>
+        <div onClick={() => toggleIni(ini.id)} style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', userSelect: 'none' }}>
+          <span style={{ flex: '0 0 auto', fontSize: 10, color: removed ? C.muted : color, fontWeight: 700 }}>{iniOpen ? '▾' : '▸'}</span>
           <div style={{ flex: '1 1 auto', minWidth: 0, fontSize: 12, fontWeight: 700, color: removed ? C.muted : color, wordBreak: 'break-word' }}>
             {ini.name}
             {removed && <span style={{ color: C.muted, fontWeight: 500 }}> (entfernt)</span>}
@@ -1753,51 +1764,63 @@ function GoalsView(props: {
             {PRIORITY_LABELS[ini.priority]}
           </span>
           {!removed && (
-            <button type="button" onClick={() => onEditInitiative(ini)} title="Initiative bearbeiten" style={moveBtnStyle(C.dk1, C.lt2, false)}>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onEditInitiative(ini);
+              }}
+              title="Initiative bearbeiten"
+              style={moveBtnStyle(C.dk1, C.lt2, false)}
+            >
               ✎
             </button>
           )}
         </div>
-        {ini.description.trim() !== '' && (
-          <div style={{ fontSize: 12, color: C.greyFooter, lineHeight: 1.45, marginTop: 3, whiteSpace: 'pre-wrap' }}>{ini.description}</div>
-        )}
-        <div style={{ marginTop: 8 }}>
-          {rows.length === 0 ? (
-            <div style={{ fontSize: 12, color: C.muted }}>Keine Aufgaben.</div>
-          ) : (
-            <TaskTable rows={rows} projects={s.projects} withCategory={true} runningId={runningId} onEdit={onEdit} onStart={onStart} onComplete={onComplete} />
-          )}
-        </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
-          {!removed && (
-            <button type="button" onClick={() => onAddTask(ini.id)} style={{ padding: '7px 12px', background: C.lt2, color: C.dk1, fontSize: 12, fontWeight: 700 }}>
-              + Aufgabe
-            </button>
-          )}
-          {done.length > 0 && (
-            <button
-              type="button"
-              onClick={() => toggleDone(ini.id)}
-              style={{ padding: '7px 12px', background: 'transparent', border: '1px solid #D5DBDF', color: '#5E7184', fontSize: 12, fontWeight: 700 }}
-            >
-              {doneOpen ? 'Erledigte ausblenden' : `Erledigte anzeigen (${done.length})`}
-            </button>
-          )}
-        </div>
-        {doneOpen && done.length > 0 && (
-          <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 4 }}>
-            {done.map((t) => (
-              <div key={t.id} onClick={() => onEdit(t)} style={{ display: 'flex', alignItems: 'baseline', gap: 8, fontSize: 12, color: C.muted, cursor: 'pointer' }}>
-                <span style={{ flex: '0 0 auto', color: '#2E8B3D', fontWeight: 700 }}>✓</span>
-                <span style={{ flex: '1 1 auto', minWidth: 0, textDecoration: 'line-through', wordBreak: 'break-word' }}>
-                  {t.title.trim() === '' ? '(ohne Titel)' : t.title}
-                </span>
-                {t.completedAt && (
-                  <span style={{ flex: '0 0 auto', fontVariantNumeric: 'tabular-nums' }}>{fmtDayShort(t.completedAt)}</span>
-                )}
+        {iniOpen && (
+          <>
+            {ini.description.trim() !== '' && (
+              <div style={{ fontSize: 12, color: C.greyFooter, lineHeight: 1.45, marginTop: 3, whiteSpace: 'pre-wrap' }}>{ini.description}</div>
+            )}
+            <div style={{ marginTop: 8 }}>
+              {rows.length === 0 ? (
+                <div style={{ fontSize: 12, color: C.muted }}>Keine Aufgaben.</div>
+              ) : (
+                <TaskTable rows={rows} projects={s.projects} withCategory={true} runningId={runningId} onEdit={onEdit} onStart={onStart} onComplete={onComplete} />
+              )}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
+              {!removed && (
+                <button type="button" onClick={() => onAddTask(ini.id)} style={{ padding: '7px 12px', background: C.lt2, color: C.dk1, fontSize: 12, fontWeight: 700 }}>
+                  + Aufgabe
+                </button>
+              )}
+              {done.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => toggleDone(ini.id)}
+                  style={{ padding: '7px 12px', background: 'transparent', border: '1px solid #D5DBDF', color: '#5E7184', fontSize: 12, fontWeight: 700 }}
+                >
+                  {doneOpen ? 'Erledigte ausblenden' : `Erledigte anzeigen (${done.length})`}
+                </button>
+              )}
+            </div>
+            {doneOpen && done.length > 0 && (
+              <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                {done.map((t) => (
+                  <div key={t.id} onClick={() => onEdit(t)} style={{ display: 'flex', alignItems: 'baseline', gap: 8, fontSize: 12, color: C.muted, cursor: 'pointer' }}>
+                    <span style={{ flex: '0 0 auto', color: '#2E8B3D', fontWeight: 700 }}>✓</span>
+                    <span style={{ flex: '1 1 auto', minWidth: 0, textDecoration: 'line-through', wordBreak: 'break-word' }}>
+                      {t.title.trim() === '' ? '(ohne Titel)' : t.title}
+                    </span>
+                    {t.completedAt && (
+                      <span style={{ flex: '0 0 auto', fontVariantNumeric: 'tabular-nums' }}>{fmtDayShort(t.completedAt)}</span>
+                    )}
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
+            )}
+          </>
         )}
       </div>
     );
