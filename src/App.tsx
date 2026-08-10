@@ -1655,12 +1655,12 @@ function GoalsView(props: {
     else byInitiative.set(t.initiativeId, [t]);
   }
 
-  const initiativeBlock = (ini: Initiative, removed: boolean) => {
+  const initiativeBlock = (ini: Initiative, removed: boolean, color: string) => {
     const rows = (byInitiative.get(ini.id) ?? []).slice().sort(prioCmp);
     return (
-      <div key={ini.id} style={{ marginBottom: 18 }}>
+      <div key={ini.id} style={{ marginBottom: 18, borderLeft: '3px solid ' + (removed ? '#C7CFD4' : color), paddingLeft: 10 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <div style={{ flex: '1 1 auto', minWidth: 0, fontSize: 14, fontWeight: 700, color: C.dk1, wordBreak: 'break-word' }}>
+          <div style={{ flex: '1 1 auto', minWidth: 0, fontSize: 12, fontWeight: 700, color: removed ? C.muted : color, wordBreak: 'break-word' }}>
             {ini.name}
             {removed && <span style={{ color: C.muted, fontWeight: 500 }}> (entfernt)</span>}
             <span style={{ color: C.muted, fontWeight: 500 }}> ({rows.length})</span>
@@ -1707,7 +1707,7 @@ function GoalsView(props: {
         >
           <span style={{ flex: '0 0 auto', width: 14, fontSize: 11, color, fontWeight: 700, lineHeight: '17px' }}>{open ? '▾' : '▸'}</span>
           <span style={{ flex: '1 1 auto', minWidth: 0 }}>
-            <span style={{ display: 'block', fontSize: 13, fontWeight: 700, color: C.dk1, lineHeight: 1.35, wordBreak: 'break-word' }}>{g.name}</span>
+            <span style={{ display: 'block', fontSize: 15, fontWeight: 700, color: C.dk1, lineHeight: 1.35, wordBreak: 'break-word' }}>{g.name}</span>
             <span style={{ display: 'block', fontSize: 11, color: C.muted, marginTop: 2 }}>
               {inis.length} {inis.length === 1 ? 'Initiative' : 'Initiativen'} · {taskCount} {taskCount === 1 ? 'Aufgabe' : 'Aufgaben'}
             </span>
@@ -1715,8 +1715,8 @@ function GoalsView(props: {
         </button>
         {open && (
           <div style={{ padding: '2px 0 14px 22px' }}>
-            {inis.map((i) => initiativeBlock(i, false))}
-            {removedInis.map((i) => initiativeBlock(i, true))}
+            {inis.map((i) => initiativeBlock(i, false, color))}
+            {removedInis.map((i) => initiativeBlock(i, true, color))}
             <button
               type="button"
               onClick={() => onAddInitiative(g.id)}
