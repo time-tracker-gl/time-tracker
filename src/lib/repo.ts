@@ -1,5 +1,5 @@
 import { supabase } from './supabase';
-import type { ChecklistItem, DaySegment, Project, Segment, Todo, TodoCategory, TodoLogEntry } from '../types';
+import type { ChecklistItem, DaySegment, Initiative, Project, Segment, Todo, TodoCategory, TodoLogEntry } from '../types';
 
 /** Local (not UTC) date as YYYY-MM-DD, used as the booking "day". */
 export function localISODate(d = new Date()): string {
@@ -148,6 +148,51 @@ export async function syncSegments(day: string, segments: Segment[]): Promise<vo
   }
 }
 
+interface DbInitiative {
+  id: string;
+  goal_id: string;
+  name: string;
+  description?: string | null;
+  sort?: number | null;
+  archived?: boolean | null;
+}
+
+export async function loadInitiatives(): Promise<Initiative[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase
+    .from('initiatives')
+    .select('*')
+    .order('created_at', { ascending: true });
+  if (error) throw error;
+  return (data as DbInitiative[]).map((i) => ({
+    id: i.id,
+    goalId: i.goal_id,
+    name: i.name,
+    description: i.description ?? '',
+    sort: i.sort ?? 0,
+    archived: i.archived ?? false,
+  }));
+}
+
+/** Replace the user's initiatives with the given list (upsert + delete removed). */
+export async function syncInitiatives(initiatives: Initiative[]): Promise<void> {
+  if (!supabase) return;
+  if (initiatives.length) {
+    const { error } = await supabase
+      .from('initiatives')
+      .upsert(initiatives.map((i) => ({ id: i.id, goal_id: i.goalId, name: i.name, description: i.description, sort: i.sort, archived: i.archived ?? false })));
+    if (error) throw error;
+  }
+  const { data: existing, error: selErr } = await supabase.from('initiatives').select('id');
+  if (selErr) throw selErr;
+  const keep = new Set(initiatives.map((i) => i.id));
+  const toDelete = (existing as { id: string }[]).map((r) => r.id).filter((id) => !keep.has(id));
+  if (toDelete.length) {
+    const { error } = await supabase.from('initiatives').delete().in('id', toDelete);
+    if (error) throw error;
+  }
+}
+
 interface DbTodo {
   id: string;
   title: string;
@@ -164,7 +209,7 @@ interface DbTodo {
   archived?: boolean | null;
   checklist?: ChecklistItem[] | null;
   log?: TodoLogEntry[] | null;
-  goal_id?: string | null;
+  initiative_id?: string | null;
 }
 
 export async function loadTodos(): Promise<Todo[]> {
@@ -188,7 +233,7 @@ export async function loadTodos(): Promise<Todo[]> {
     archived: t.archived ?? false,
     checklist: t.checklist ?? [],
     log: t.log ?? [],
-    goalId: t.goal_id ?? null,
+    initiativeId: t.initiative_id ?? null,
   }));
 }
 
@@ -220,7 +265,7 @@ export async function syncTodos(todos: Todo[]): Promise<void> {
       archived: t.archived,
       checklist: t.checklist ?? [],
       log: t.log ?? [],
-      goal_id: t.goalId ?? null,
+      initiative_id: t.initiativeId ?? null,
     }));
     let { error } = await supabase.from('todos').upsert(rows);
     // On a DB that predates newer columns (photo, log): drop the missing column

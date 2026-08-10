@@ -47,7 +47,22 @@ export interface DaySegment extends Segment {
   day: string;
 }
 
-export type Tab = 'report' | 'tasks' | 'admin';
+export type Tab = 'report' | 'tasks' | 'ziele' | 'admin';
+
+/** A user-created initiative ("Initiative"): a project-like undertaking that
+ *  contributes to one of the 2026 goals (goalId references a Goal in
+ *  src/goals.ts). Tasks reference an initiative via Todo.initiativeId. */
+export interface Initiative {
+  id: string;
+  goalId: string;
+  name: string;
+  description: string;
+  /** manual order within its goal (ascending) */
+  sort: number;
+  /** soft-deleted: hidden from the goals view & assignment, but kept so tasks
+   *  that reference it stay visible. */
+  archived?: boolean;
+}
 
 export type TodoCategory = 'projekt' | 'akquise' | 'intern';
 
@@ -85,9 +100,9 @@ export interface Todo {
   checklist: ChecklistItem[];
   /** actions the user logged on this task, newest first */
   log?: TodoLogEntry[];
-  /** 2026 goal: id of the Matrix-Lead initiative this task contributes to
-   *  (see src/goals.ts); null = not assigned. */
-  goalId?: string | null;
+  /** Ziele 2026: id of the Initiative this task belongs to (the goal follows
+   *  from the initiative); null = not assigned. */
+  initiativeId?: string | null;
 }
 export type TileLayout = 'grid' | 'sized' | 'list';
 export type ReportPeriod = 'heute' | 'woche' | 'monat' | 'jahr' | 'zeitraum';
