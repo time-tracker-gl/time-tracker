@@ -1,5 +1,10 @@
 import { supabase } from './supabase';
-import type { ChecklistItem, DaySegment, Initiative, Project, Segment, Todo, TodoCategory, TodoLogEntry } from '../types';
+import type { ChecklistItem, DaySegment, GoalPref, Initiative, Priority, Project, Segment, Todo, TodoCategory, TodoLogEntry } from '../types';
+
+/** Fold an unknown stored value to a known priority (default medium). */
+function safePriority(p: unknown): Priority {
+  return p === 'high' || p === 'low' ? p : 'medium';
+}
 
 /** Local (not UTC) date as YYYY-MM-DD, used as the booking "day". */
 export function localISODate(d = new Date()): string {
@@ -153,6 +158,7 @@ interface DbInitiative {
   goal_id: string;
   name: string;
   description?: string | null;
+  priority?: string | null;
   sort?: number | null;
   archived?: boolean | null;
 }
@@ -169,6 +175,7 @@ export async function loadInitiatives(): Promise<Initiative[]> {
     goalId: i.goal_id,
     name: i.name,
     description: i.description ?? '',
+    priority: safePriority(i.priority),
     sort: i.sort ?? 0,
     archived: i.archived ?? false,
   }));
@@ -180,7 +187,7 @@ export async function syncInitiatives(initiatives: Initiative[]): Promise<void> 
   if (initiatives.length) {
     const { error } = await supabase
       .from('initiatives')
-      .upsert(initiatives.map((i) => ({ id: i.id, goal_id: i.goalId, name: i.name, description: i.description, sort: i.sort, archived: i.archived ?? false })));
+      .upsert(initiatives.map((i) => ({ id: i.id, goal_id: i.goalId, name: i.name, description: i.description, priority: i.priority, sort: i.sort, archived: i.archived ?? false })));
     if (error) throw error;
   }
   const { data: existing, error: selErr } = await supabase.from('initiatives').select('id');
@@ -191,6 +198,27 @@ export async function syncInitiatives(initiatives: Initiative[]): Promise<void> 
     const { error } = await supabase.from('initiatives').delete().in('id', toDelete);
     if (error) throw error;
   }
+}
+
+interface DbGoalPref {
+  goal_id: string;
+  priority?: string | null;
+}
+
+export async function loadGoalPrefs(): Promise<GoalPref[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase.from('goal_prefs').select('*');
+  if (error) throw error;
+  return (data as DbGoalPref[]).map((g) => ({ goalId: g.goal_id, priority: safePriority(g.priority) }));
+}
+
+/** Upsert the user's per-goal settings (prefs are never deleted, only changed). */
+export async function syncGoalPrefs(prefs: GoalPref[]): Promise<void> {
+  if (!supabase || prefs.length === 0) return;
+  const { error } = await supabase
+    .from('goal_prefs')
+    .upsert(prefs.map((g) => ({ goal_id: g.goalId, priority: g.priority })), { onConflict: 'user_id,goal_id' });
+  if (error) throw error;
 }
 
 interface DbTodo {

@@ -49,6 +49,17 @@ export interface DaySegment extends Segment {
 
 export type Tab = 'report' | 'tasks' | 'ziele' | 'admin';
 
+/** Priority of a 2026 goal or initiative; drives sorting and filtering in the
+ *  goals tab. */
+export type Priority = 'high' | 'medium' | 'low';
+
+/** Per-user setting for one of the fixed 2026 goals (see src/goals.ts) –
+ *  currently just its priority. */
+export interface GoalPref {
+  goalId: string;
+  priority: Priority;
+}
+
 /** A user-created initiative ("Initiative"): a project-like undertaking that
  *  contributes to one of the 2026 goals (goalId references a Goal in
  *  src/goals.ts). Tasks reference an initiative via Todo.initiativeId. */
@@ -57,6 +68,7 @@ export interface Initiative {
   goalId: string;
   name: string;
   description: string;
+  priority: Priority;
   /** manual order within its goal (ascending) */
   sort: number;
   /** soft-deleted: hidden from the goals view & assignment, but kept so tasks

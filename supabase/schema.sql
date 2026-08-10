@@ -115,6 +115,7 @@ create table if not exists public.initiatives (
   goal_id     text not null,                          -- 2026 goal id (see src/goals.ts)
   name        text not null,
   description text not null default '',
+  priority    text not null default 'medium',         -- 'high' | 'medium' | 'low'
   sort        integer not null default 0,             -- manual order within its goal
   archived    boolean not null default false,         -- soft-deleted, history kept
   created_at  timestamptz not null default now()
@@ -122,11 +123,34 @@ create table if not exists public.initiatives (
 
 create index if not exists initiatives_user_idx on public.initiatives (user_id, created_at);
 
+-- If the initiatives table already exists from an earlier version, add the column:
+alter table public.initiatives add column if not exists priority text not null default 'medium';
+
 alter table public.initiatives enable row level security;
 
 drop policy if exists "initiatives are owned" on public.initiatives;
 create policy "initiatives are owned"
   on public.initiatives
+  for all
+  using (user_id = auth.uid())
+  with check (user_id = auth.uid());
+
+-- ============================ goal_prefs ============================
+-- Per-user settings for the fixed 2026 goals (src/goals.ts): the priority that
+-- drives sorting and filtering in the goals tab.
+create table if not exists public.goal_prefs (
+  user_id    uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  goal_id    text not null,                           -- 2026 goal id (see src/goals.ts)
+  priority   text not null default 'medium',          -- 'high' | 'medium' | 'low'
+  created_at timestamptz not null default now(),
+  primary key (user_id, goal_id)
+);
+
+alter table public.goal_prefs enable row level security;
+
+drop policy if exists "goal_prefs are owned" on public.goal_prefs;
+create policy "goal_prefs are owned"
+  on public.goal_prefs
   for all
   using (user_id = auth.uid())
   with check (user_id = auth.uid());
@@ -140,6 +164,7 @@ alter table public.todos replica identity full;
 alter table public.projects replica identity full;
 alter table public.segments replica identity full;
 alter table public.initiatives replica identity full;
+alter table public.goal_prefs replica identity full;
 -- (Idempotent – ein erneutes Hinzufügen zur Publication wird ignoriert.)
 do $$ begin
   alter publication supabase_realtime add table public.todos;
@@ -152,4 +177,7 @@ do $$ begin
 exception when duplicate_object then null; end $$;
 do $$ begin
   alter publication supabase_realtime add table public.initiatives;
+exception when duplicate_object then null; end $$;
+do $$ begin
+  alter publication supabase_realtime add table public.goal_prefs;
 exception when duplicate_object then null; end $$;
