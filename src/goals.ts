@@ -1,7 +1,8 @@
 /** The 2026 company targets ("Ziele 2026") from the rpc targets slide.
  *  Hardcoded for now – the ids are stable so the list can later be replaced by
- *  admin-managed data (own Supabase table) without breaking stored assignments
- *  on tasks (Todo.goalId references a GoalInitiative id). */
+ *  admin-managed data without breaking stored references: user-created
+ *  Initiatives (see src/types.ts) reference a Goal via goalId, tasks hang on
+ *  an Initiative via Todo.initiativeId. */
 
 /** One of the four target pillars ("Säulen"). */
 export interface GoalPillar {
@@ -11,8 +12,9 @@ export interface GoalPillar {
   color: string;
 }
 
-/** A Matrix-Lead initiative within a pillar – the level tasks are assigned to. */
-export interface GoalInitiative {
+/** A 2026 goal (the Matrix-Lead items of the slide) within a pillar – the
+ *  level user-created initiatives are attached to. */
+export interface Goal {
   id: string;
   pillarId: string;
   name: string;
@@ -25,7 +27,7 @@ export const GOAL_PILLARS: GoalPillar[] = [
   { id: 'operational-excellence', name: 'Operational Excellence', color: '#D62057' },
 ];
 
-export const GOAL_INITIATIVES: GoalInitiative[] = [
+export const GOALS: Goal[] = [
   // Financial Growth
   { id: 'fg-hoeherpositionierung', pillarId: 'financial-growth', name: 'Gestaltung und Umsetzung der Höherpositionierung über Angebot und Kompetenz' },
   { id: 'fg-visibilitaet', pillarId: 'financial-growth', name: 'Erhöhung der Visibilität im Markt durch Communication Nuggets (z.B. LinkedIn, Website)' },

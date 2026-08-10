@@ -1,18 +1,20 @@
 import { useEffect, useRef, useState, type ChangeEvent, type CSSProperties } from 'react';
-import type { ChecklistItem, Gap, Project, ReportPeriod, Segment, Tab, TileLayout, Todo, TodoCategory, TodoLogEntry } from './types';
+import type { ChecklistItem, Gap, Initiative, Project, ReportPeriod, Segment, Tab, TileLayout, Todo, TodoCategory, TodoLogEntry } from './types';
 import { C, PALETTE } from './theme';
 import { fmtClock, fmtDur, nowMinutes } from './lib/time';
 import { periodRange } from './lib/aggregate';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
-import { GOAL_INITIATIVES, GOAL_PILLARS } from './goals';
+import { GOALS, GOAL_PILLARS, type Goal } from './goals';
 import { Login } from './components/Login';
 import { SetPassword } from './components/SetPassword';
 import {
+  loadInitiatives,
   loadProjects,
   loadSegments,
   loadTodos,
   localISODate,
   seedDefaultProjects,
+  syncInitiatives,
   syncProjects,
   syncSegments,
   syncTodos,
@@ -53,6 +55,7 @@ interface AppState {
   projects: Project[];
   segments: Segment[];
   todos: Todo[];
+  initiatives: Initiative[];
   activeId: string | null;
   paused: boolean;
   pausedPid: string | null;
@@ -135,15 +138,16 @@ function sinkDone(cl: ChecklistItem[]): ChecklistItem[] {
 }
 
 /** Compact signature of the persisted data, used to avoid redundant cloud writes. */
-function dataSignature(projects: Project[], segments: Segment[], todos: Todo[]): string {
+function dataSignature(projects: Project[], segments: Segment[], todos: Todo[], initiatives: Initiative[]): string {
   return JSON.stringify({
     p: projects.map((p) => [p.id, p.code ?? '', p.name, p.color, p.category, p.sort, p.archived ?? false]),
     s: segments.map((s) => [s.id, s.pid, s.start, s.end, s.activity, s.plannedEnd ?? null, s.checklist ?? [], s.todoId ?? null]),
-    t: todos.map((t) => [t.id, t.title, t.category, t.projectId, t.plannedMin, t.actualMin ?? null, t.completedAt ?? null, t.urgency, t.importance, t.drawing, t.photo ?? null, t.zug, t.archived, t.checklist ?? [], t.log ?? [], t.goalId ?? null]),
+    t: todos.map((t) => [t.id, t.title, t.category, t.projectId, t.plannedMin, t.actualMin ?? null, t.completedAt ?? null, t.urgency, t.importance, t.drawing, t.photo ?? null, t.zug, t.archived, t.checklist ?? [], t.log ?? [], t.initiativeId ?? null]),
+    i: initiatives.map((i) => [i.id, i.goalId, i.name, i.description, i.sort, i.archived ?? false]),
   });
 }
 
-function loadPersisted(): Pick<AppState, 'projects' | 'segments' | 'tileLayout' | 'todos'> | null {
+function loadPersisted(): Pick<AppState, 'projects' | 'segments' | 'tileLayout' | 'todos' | 'initiatives'> | null {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
@@ -160,6 +164,7 @@ function loadPersisted(): Pick<AppState, 'projects' | 'segments' | 'tileLayout' 
       segments: data.segments ?? [],
       tileLayout: data.tileLayout ?? 'grid',
       todos: data.todos ?? [],
+      initiatives: data.initiatives ?? [],
     };
   } catch {
     return null;
@@ -173,6 +178,7 @@ function initialState(): AppState {
     projects: persisted?.projects ?? SEED_PROJECTS,
     segments: persisted?.segments ?? SEED_SEGMENTS,
     todos: persisted?.todos ?? [],
+    initiatives: persisted?.initiatives ?? [],
     activeId: null,
     paused: false,
     pausedPid: null,
@@ -209,6 +215,10 @@ export default function App() {
   const [run, setRun] = useState<RunSession | null>(loadRun);
   // Daily-Tasks editor sheet: null = closed, 'new' = create, Todo = edit.
   const [todoSheet, setTodoSheet] = useState<Todo | 'new' | null>(null);
+  // preselected initiative for a new task created from the goals tab
+  const [newTodoIni, setNewTodoIni] = useState<string | null>(null);
+  // Initiative editor sheet (goals tab): null = closed, initiative null = create.
+  const [iniSheet, setIniSheet] = useState<{ goalId: string; initiative: Initiative | null } | null>(null);
   // pending confirmation dialog (e.g. before archiving a task / completing a booking)
   const [confirm, setConfirm] = useState<{ message: string; confirmLabel: string; onConfirm: () => void } | null>(null);
 
@@ -260,19 +270,27 @@ export default function App() {
         } catch (e) {
           console.error('Supabase todos load failed (run schema.sql?)', e);
         }
+        // best-effort as well: the initiatives table may not exist yet
+        let initiatives: Initiative[] = [];
+        try {
+          initiatives = await loadInitiatives();
+        } catch (e) {
+          console.error('Supabase initiatives load failed (run schema.sql?)', e);
+        }
         if (!active) return;
         setStateRaw((prev) => ({
           ...prev,
           projects,
           segments,
           todos,
+          initiatives,
           activeId: null,
           paused: false,
           pausedPid: null,
           sheetSegId: null,
           fillGap: null,
         }));
-        lastSyncRef.current = dataSignature(projects, segments, todos);
+        lastSyncRef.current = dataSignature(projects, segments, todos, initiatives);
       } catch (e) {
         console.error('Supabase load failed', e);
       } finally {
@@ -287,7 +305,7 @@ export default function App() {
   // write changes back to Supabase (debounced, skips no-op changes)
   useEffect(() => {
     if (!isSupabaseConfigured || !supabase || !userEmail || !dataLoaded) return;
-    const signature = dataSignature(state.projects, state.segments, state.todos);
+    const signature = dataSignature(state.projects, state.segments, state.todos, state.initiatives);
     if (signature === lastSyncRef.current) return;
     const t = setTimeout(async () => {
       try {
@@ -296,6 +314,11 @@ export default function App() {
           await syncSegments(localISODate(), state.segments);
         } catch (e) {
           console.error('Supabase segments sync failed (run schema.sql?)', e);
+        }
+        try {
+          await syncInitiatives(state.initiatives);
+        } catch (e) {
+          console.error('Supabase initiatives sync failed (run schema.sql?)', e);
         }
         try {
           await syncTodos(state.todos);
@@ -308,7 +331,7 @@ export default function App() {
       }
     }, 1200);
     return () => clearTimeout(t);
-  }, [state.projects, state.segments, state.todos, userEmail, dataLoaded]);
+  }, [state.projects, state.segments, state.todos, state.initiatives, userEmail, dataLoaded]);
 
   // ---------- live sync (pull) ----------
   // Re-read the cloud data and apply it – but only when there are no unsynced
@@ -320,17 +343,24 @@ export default function App() {
     const cur = stateRef.current;
     if (!cur) return;
     // pending local edits → don't overwrite; the next event/focus reconciles
-    if (dataSignature(cur.projects, cur.segments, cur.todos) !== lastSyncRef.current) return;
+    if (dataSignature(cur.projects, cur.segments, cur.todos, cur.initiatives) !== lastSyncRef.current) return;
     try {
       const projects = await loadProjects();
       const segments = await loadSegments(localISODate());
       const todos = await loadTodos();
-      const remoteSig = dataSignature(projects, segments, todos);
+      // best-effort: keep the local list while the initiatives table is missing
+      let initiatives = cur.initiatives;
+      try {
+        initiatives = await loadInitiatives();
+      } catch {
+        /* run schema.sql */
+      }
+      const remoteSig = dataSignature(projects, segments, todos, initiatives);
       if (remoteSig === lastSyncRef.current) return; // nothing new
       setStateRaw((prev) => {
         // re-check the snapshot is still clean (no edit slipped in during the fetch)
-        if (dataSignature(prev.projects, prev.segments, prev.todos) !== lastSyncRef.current) return prev;
-        return { ...prev, projects, segments, todos };
+        if (dataSignature(prev.projects, prev.segments, prev.todos, prev.initiatives) !== lastSyncRef.current) return prev;
+        return { ...prev, projects, segments, todos, initiatives };
       });
       lastSyncRef.current = remoteSig;
     } catch (e) {
@@ -358,6 +388,7 @@ export default function App() {
         .on('postgres_changes', { event: '*', schema: 'public', table: 'todos', filter: `user_id=eq.${uid}` }, schedule)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'projects', filter: `user_id=eq.${uid}` }, schedule)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'segments', filter: `user_id=eq.${uid}` }, schedule)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'initiatives', filter: `user_id=eq.${uid}` }, schedule)
         .subscribe();
     })();
     return () => {
@@ -408,13 +439,14 @@ export default function App() {
           projects: state.projects,
           segments: state.segments,
           todos: state.todos,
+          initiatives: state.initiatives,
           tileLayout: state.tileLayout,
         }),
       );
     } catch {
       /* ignore quota / privacy-mode errors */
     }
-  }, [state.projects, state.segments, state.todos, state.tileLayout]);
+  }, [state.projects, state.segments, state.todos, state.initiatives, state.tileLayout]);
 
   // persist the running focus countdown (so it survives reloads)
   useEffect(() => {
@@ -529,6 +561,25 @@ export default function App() {
     setState((s) => ({ todos: s.todos.map((t) => (t.id === id ? { ...t, archived: true, completedAt: localISODate() } : t)) }));
   }
 
+  // ---------- initiatives (Ziele 2026) ----------
+  function saveInitiative(goalId: string, existing: Initiative | null, name: string, description: string) {
+    setState((s) => {
+      if (existing) {
+        return { initiatives: s.initiatives.map((i) => (i.id === existing.id ? { ...i, name, description } : i)) };
+      }
+      const inGoal = s.initiatives.filter((i) => i.goalId === goalId && !i.archived);
+      const sort = inGoal.length ? Math.max(...inGoal.map((i) => i.sort)) + 1 : 0;
+      return { initiatives: s.initiatives.concat([{ id: 'i' + Date.now(), goalId, name, description, sort, archived: false }]) };
+    });
+    setIniSheet(null);
+  }
+  /** Soft-delete an initiative: hidden from the goals view & assignment, but
+   *  kept so tasks that reference it stay visible ("(entfernt)"). */
+  function deleteInitiative(id: string) {
+    setState((s) => ({ initiatives: s.initiatives.map((i) => (i.id === id ? { ...i, archived: true } : i)) }));
+    setIniSheet(null);
+  }
+
   // ---------- focus countdown (started from the task list) ----------
   /** Start the focus countdown for a task: shows the planned time counting down. */
   function startCountdown(todo: Todo) {
@@ -564,6 +615,7 @@ export default function App() {
   const s = state;
   const isReport = s.tab === 'report';
   const isTasks = s.tab === 'tasks';
+  const isZiele = s.tab === 'ziele';
   const isAdmin = s.tab === 'admin';
   const today = new Date();
   const dateText = today.toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'long' });
@@ -575,6 +627,27 @@ export default function App() {
   useEffect(() => {
     if (run && !runTodo) setRun(null);
   }, [run, runTodo]);
+
+  // shared between the Daily-Tasks and the goals tab
+  const countdownNode =
+    run && runTodo ? (
+      <CountdownPanel
+        todo={runTodo}
+        startedAt={run.startedAt}
+        onToggleItem={toggleRunChecklistItem}
+        onDone={finishCountdown}
+        onClose={cancelCountdown}
+      />
+    ) : null;
+  /** "Erledigt" from a task list: confirm, then archive. */
+  function requestComplete(id: string) {
+    const t = state.todos.find((x) => x.id === id);
+    setConfirm({
+      message: `Aufgabe${t?.title ? ` „${t.title}“` : ''} ins Archiv verschieben?`,
+      confirmLabel: 'Erledigt',
+      onConfirm: () => archiveTodo(id),
+    });
+  }
 
   // ---------- render ----------
   if (isSupabaseConfigured && !authReady) return <LoadingScreen text="Lädt …" />;
@@ -658,29 +731,32 @@ export default function App() {
           {isTasks && (
             <DailyTasksView
               state={s}
-              countdown={
-                run && runTodo ? (
-                  <CountdownPanel
-                    todo={runTodo}
-                    startedAt={run.startedAt}
-                    onToggleItem={toggleRunChecklistItem}
-                    onDone={finishCountdown}
-                    onClose={cancelCountdown}
-                  />
-                ) : null
-              }
+              countdown={countdownNode}
               runningId={run?.todoId ?? null}
-              onAdd={() => setTodoSheet('new')}
+              onAdd={() => {
+                setNewTodoIni(null);
+                setTodoSheet('new');
+              }}
               onEdit={(t) => setTodoSheet(t)}
               onStart={startCountdown}
-              onComplete={(id) => {
-                const t = state.todos.find((x) => x.id === id);
-                setConfirm({
-                  message: `Aufgabe${t?.title ? ` „${t.title}“` : ''} ins Archiv verschieben?`,
-                  confirmLabel: 'Erledigt',
-                  onConfirm: () => archiveTodo(id),
-                });
+              onComplete={requestComplete}
+            />
+          )}
+
+          {isZiele && (
+            <GoalsView
+              state={s}
+              countdown={countdownNode}
+              runningId={run?.todoId ?? null}
+              onAddInitiative={(goalId) => setIniSheet({ goalId, initiative: null })}
+              onEditInitiative={(ini) => setIniSheet({ goalId: ini.goalId, initiative: ini })}
+              onAddTask={(iniId) => {
+                setNewTodoIni(iniId);
+                setTodoSheet('new');
               }}
+              onEdit={(t) => setTodoSheet(t)}
+              onStart={startCountdown}
+              onComplete={requestComplete}
             />
           )}
 
@@ -703,14 +779,28 @@ export default function App() {
         {/* Daily-Task editor */}
         {todoSheet && (
           <TodoSheet
-            key={todoSheet === 'new' ? 'new' : todoSheet.id}
+            key={todoSheet === 'new' ? 'new:' + (newTodoIni ?? '') : todoSheet.id}
             initial={todoSheet === 'new' ? null : todoSheet}
             projects={s.projects}
+            initiatives={s.initiatives}
+            presetInitiativeId={newTodoIni}
             onSave={saveTodo}
             onDelete={todoSheet === 'new' ? undefined : () => deleteTodo(todoSheet.id)}
             onAddLog={addTodoLog}
             onDeleteLog={deleteTodoLog}
             onClose={() => setTodoSheet(null)}
+          />
+        )}
+
+        {/* Initiative editor (goals tab) */}
+        {iniSheet && (
+          <InitiativeSheet
+            key={iniSheet.initiative?.id ?? 'new-' + iniSheet.goalId}
+            goalName={GOALS.find((g) => g.id === iniSheet.goalId)?.name ?? ''}
+            initial={iniSheet.initiative}
+            onSave={(name, description) => saveInitiative(iniSheet.goalId, iniSheet.initiative, name, description)}
+            onDelete={iniSheet.initiative ? () => deleteInitiative(iniSheet.initiative!.id) : undefined}
+            onClose={() => setIniSheet(null)}
           />
         )}
 
@@ -1017,8 +1107,16 @@ function BottomNav({ tab, onSelect }: { tab: Tab; onSelect: (t: Tab) => void }) 
       <path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2" />
     </svg>
   );
+  const target = (
+    <svg width={19} height={19} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} style={{ display: 'block' }}>
+      <circle cx="12" cy="12" r="9" />
+      <circle cx="12" cy="12" r="5" />
+      <circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none" />
+    </svg>
+  );
   const items: [Tab, string, React.ReactNode][] = [
     ['tasks', 'Daily Tasks', checklist],
+    ['ziele', 'Ziele', target],
     ['report', 'Reporting', '▥'],
     ['admin', 'Admin', wrench],
   ];
@@ -1163,6 +1261,195 @@ const taskNumCell: CSSProperties = {
   fontVariantNumeric: 'tabular-nums',
 };
 
+/** Fixed default order for task lists outside Daily Tasks: 2-minute tasks
+ *  pinned on top, then ascending priority (urgency rank + importance), ties by
+ *  planned duration. */
+function prioCmp(a: Todo, b: Todo): number {
+  const pa = a.plannedMin === 2 ? 0 : 1;
+  const pb = b.plannedMin === 2 ? 0 : 1;
+  if (pa !== pb) return pa - pb;
+  const r = urgencyRank(a.urgency) + a.importance - (urgencyRank(b.urgency) + b.importance);
+  return r !== 0 ? r : a.plannedMin - b.plannedMin;
+}
+
+/** Play button that starts the focus countdown for a task. */
+function TaskStartButton({ todo, runningId, onStart }: { todo: Todo; runningId: string | null; onStart: (t: Todo) => void }) {
+  const on = runningId === todo.id;
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        if (!on) onStart(todo);
+      }}
+      disabled={on}
+      title={on ? 'Countdown läuft' : 'Countdown starten'}
+      style={{
+        flex: '0 0 auto',
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        width: 30,
+        height: 30,
+        padding: 0,
+        border: '1px solid ' + C.accent1,
+        background: on ? C.accent1 : C.lt1,
+        color: on ? C.lt1 : C.accent1,
+        cursor: on ? 'default' : 'pointer',
+      }}
+    >
+      <svg width={15} height={15} viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M8 5v14l11-7z" fill="currentColor" />
+      </svg>
+    </button>
+  );
+}
+
+/** Check button that archives a task ("Erledigt"), after confirmation. */
+function TaskDoneButton({ todo, onComplete }: { todo: Todo; onComplete: (id: string) => void }) {
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        onComplete(todo.id);
+      }}
+      title="Erledigt – ins Archiv verschieben"
+      style={{
+        flex: '0 0 auto',
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        width: 30,
+        height: 30,
+        padding: 0,
+        border: '1px solid #2E8B3D',
+        background: '#2E8B3D',
+        color: C.lt1,
+        cursor: 'pointer',
+      }}
+    >
+      <svg width={15} height={15} viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M5 13l4 4L19 7" fill="none" stroke="currentColor" strokeWidth={3} strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </button>
+  );
+}
+
+/** The task table shared by Daily Tasks and the goals tab: title (with project
+ *  info, photo/checklist/sketch badges), Dauer/Frist/Wicht/Prio columns and the
+ *  start/erledigt actions. With `sort` the column headers are clickable. */
+function TaskTable(props: {
+  rows: Todo[];
+  projects: Project[];
+  /** prefix each title's info line with the task's category */
+  withCategory: boolean;
+  runningId: string | null;
+  onEdit: (t: Todo) => void;
+  onStart: (t: Todo) => void;
+  onComplete: (id: string) => void;
+  sort?: { key: TaskSortKey; dir: 'asc' | 'desc'; onClick: (k: TaskSortKey) => void };
+}) {
+  const { rows, projects, withCategory, runningId, onEdit, onStart, onComplete, sort } = props;
+
+  const startButton = (t: Todo) => <TaskStartButton todo={t} runningId={runningId} onStart={onStart} />;
+  const erledigtButton = (t: Todo) => <TaskDoneButton todo={t} onComplete={onComplete} />;
+
+  const th = (label: string, k: TaskSortKey, align: 'left' | 'right') => {
+    const on = !!sort && sort.key === k;
+    return (
+      <th
+        onClick={sort ? () => sort.onClick(k) : undefined}
+        style={{
+          textAlign: align,
+          padding: '8px 6px',
+          fontSize: 10,
+          letterSpacing: '.05em',
+          textTransform: 'uppercase',
+          color: on ? C.accent1 : C.greyFooter,
+          fontWeight: 700,
+          cursor: sort ? 'pointer' : 'default',
+          whiteSpace: 'nowrap',
+          borderBottom: '2px solid ' + (on ? C.accent1 : '#E1E5E8'),
+          userSelect: 'none',
+        }}
+      >
+        {label}
+        {sort && <span style={{ opacity: on ? 1 : 0.25 }}>{on ? (sort.dir === 'asc' ? ' ▲' : ' ▼') : ' ▲'}</span>}
+      </th>
+    );
+  };
+
+  return (
+    <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' }}>
+      <colgroup>
+        <col style={{ width: '30%' }} />
+        <col style={{ width: '14%' }} />
+        <col style={{ width: '10%' }} />
+        <col style={{ width: '10%' }} />
+        <col style={{ width: '12%' }} />
+        <col style={{ width: '24%' }} />
+      </colgroup>
+      <thead>
+        <tr>
+          {th('Titel', 'title', 'left')}
+          {th('Dauer', 'dauer', 'right')}
+          {th('Frist', 'urgency', 'right')}
+          {th('Wicht', 'importance', 'right')}
+          {th('Prio', 'prio', 'right')}
+          <th style={{ borderBottom: '2px solid #E1E5E8' }} aria-label="Aktionen" />
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((t) => (
+          <tr key={t.id} onClick={() => onEdit(t)} style={{ cursor: 'pointer', borderBottom: '1px solid #EAEDEF', background: t.zug ? ZUG_ROW_BG : undefined }}>
+            <td style={{ ...taskCellStyle, color: C.dk1, fontWeight: 700 }}>
+              {(() => {
+                const pname = t.projectId ? projects.find((p) => p.id === t.projectId)?.name : null;
+                const info = [...(withCategory ? [CATEGORY_LABELS[safeCategory(t.category)]] : []), ...(pname ? [pname] : [])];
+                return info.length ? (
+                  <div style={{ fontSize: 10, fontWeight: 500, color: C.muted, marginBottom: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{info.join(' · ')}</div>
+                ) : null;
+              })()}
+              {t.title}
+              {t.photo && (
+                <span title="Foto vorhanden" aria-label="Foto vorhanden" style={{ marginLeft: 5, fontSize: 11 }}>📷</span>
+              )}
+              {(() => {
+                const items = (t.checklist ?? []).filter((c) => c.text.trim() !== '');
+                if (items.length === 0) return null;
+                const done = items.filter((c) => c.done).length;
+                return (
+                  <div style={{ fontSize: 11, fontWeight: 500, color: C.muted, marginTop: 2 }}>
+                    ✓ {done}/{items.length}
+                  </div>
+                );
+              })()}
+              {t.drawing && (
+                <img
+                  src={t.drawing}
+                  alt="Skizze"
+                  style={{ display: 'block', marginTop: 4, maxWidth: '100%', height: 28, objectFit: 'contain', objectPosition: 'left', border: '1px solid #EAEDEF' }}
+                />
+              )}
+            </td>
+            <td style={taskNumCell}>{fmtDur(t.plannedMin)}</td>
+            <td style={taskNumCell} title={URGENCY_LABELS[t.urgency]}>{urgencyRank(t.urgency) + 1}</td>
+            <td style={taskNumCell} title={IMPORTANCE_LABELS[t.importance]}>{t.importance + 1}</td>
+            <td style={{ ...taskNumCell, color: C.dk1, fontWeight: 700 }}>{urgencyRank(t.urgency) + t.importance + 2}</td>
+            <td style={{ ...taskCellStyle, padding: '6px 2px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
+                {startButton(t)}
+                {erledigtButton(t)}
+              </div>
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
 function DailyTasksView(props: {
   state: AppState;
   /** the focus-countdown panel, rendered above the list while a task is running */
@@ -1178,18 +1465,16 @@ function DailyTasksView(props: {
   const provisional = s.todos.filter((t) => !t.archived && t.title.trim() === '');
   const [sortKey, setSortKey] = useState<TaskSortKey>(() => (localStorage.getItem(TASK_LIST_MODE_KEY) === 'frist' ? 'urgency' : 'prio'));
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
-  // display mode: grouped by category, one flat list (priority/urgency) or grouped by 2026 goal
-  type TaskListMode = 'kategorien' | 'liste' | 'frist' | 'ziele';
+  // display mode: grouped by category vs. one flat list (sorted by priority or urgency)
+  type TaskListMode = 'kategorien' | 'liste' | 'frist';
   const [listMode, setListMode] = useState<TaskListMode>(() => {
     const stored = localStorage.getItem(TASK_LIST_MODE_KEY);
-    return stored === 'liste' || stored === 'frist' || stored === 'ziele' ? stored : 'kategorien';
+    return stored === 'liste' || stored === 'frist' ? stored : 'kategorien';
   });
-  // goals mode: also show initiatives without any assigned task
-  const [showAllGoals, setShowAllGoals] = useState(false);
   function switchMode(m: TaskListMode) {
     setListMode(m);
     // the flat modes come with their matching default sort (columns stay clickable)
-    if (m === 'liste' || m === 'ziele') { setSortKey('prio'); setSortDir('asc'); }
+    if (m === 'liste') { setSortKey('prio'); setSortDir('asc'); }
     if (m === 'frist') { setSortKey('urgency'); setSortDir('asc'); }
     try { localStorage.setItem(TASK_LIST_MODE_KEY, m); } catch { /* private mode etc. */ }
   }
@@ -1223,163 +1508,22 @@ function DailyTasksView(props: {
     }
   }
 
-  const th = (label: string, k: TaskSortKey, align: 'left' | 'right') => {
-    const on = sortKey === k;
-    return (
-      <th
-        onClick={() => clickSort(k)}
-        style={{
-          textAlign: align,
-          padding: '8px 6px',
-          fontSize: 10,
-          letterSpacing: '.05em',
-          textTransform: 'uppercase',
-          color: on ? C.accent1 : C.greyFooter,
-          fontWeight: 700,
-          cursor: 'pointer',
-          whiteSpace: 'nowrap',
-          borderBottom: '2px solid ' + (on ? C.accent1 : '#E1E5E8'),
-          userSelect: 'none',
-        }}
-      >
-        {label}
-        <span style={{ opacity: on ? 1 : 0.25 }}>{on ? (sortDir === 'asc' ? ' ▲' : ' ▼') : ' ▲'}</span>
-      </th>
-    );
-  };
-
-  const startButton = (t: Todo) => {
-    const on = runningId === t.id;
-    return (
-      <button
-        type="button"
-        onClick={(e) => {
-          e.stopPropagation();
-          if (!on) onStart(t);
-        }}
-        disabled={on}
-        title={on ? 'Countdown läuft' : 'Countdown starten'}
-        style={{
-          flex: '0 0 auto',
-          display: 'inline-flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          width: 30,
-          height: 30,
-          padding: 0,
-          border: '1px solid ' + C.accent1,
-          background: on ? C.accent1 : C.lt1,
-          color: on ? C.lt1 : C.accent1,
-          cursor: on ? 'default' : 'pointer',
-        }}
-      >
-        <svg width={15} height={15} viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M8 5v14l11-7z" fill="currentColor" />
-        </svg>
-      </button>
-    );
-  };
-
-  const erledigtButton = (t: Todo) => (
-    <button
-      type="button"
-      onClick={(e) => {
-        e.stopPropagation();
-        onComplete(t.id);
-      }}
-      title="Erledigt – ins Archiv verschieben"
-      style={{
-        flex: '0 0 auto',
-        display: 'inline-flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        width: 30,
-        height: 30,
-        padding: 0,
-        border: '1px solid #2E8B3D',
-        background: '#2E8B3D',
-        color: C.lt1,
-        cursor: 'pointer',
-      }}
-    >
-      <svg width={15} height={15} viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M5 13l4 4L19 7" fill="none" stroke="currentColor" strokeWidth={3} strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-    </button>
-  );
-
   // "concrete" tasks (with a title) are shown in the tables; title-less ones are provisional
   const concrete = s.todos.filter((t) => !t.archived && t.title.trim() !== '');
 
   /** The sortable task table; withCategory prefixes each title with its
    *  category (used by the flat priority list). */
   const taskTable = (rows: Todo[], withCategory: boolean) => (
-    <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' }}>
-            <colgroup>
-              <col style={{ width: '30%' }} />
-              <col style={{ width: '14%' }} />
-              <col style={{ width: '10%' }} />
-              <col style={{ width: '10%' }} />
-              <col style={{ width: '12%' }} />
-              <col style={{ width: '24%' }} />
-            </colgroup>
-            <thead>
-              <tr>
-                {th('Titel', 'title', 'left')}
-                {th('Dauer', 'dauer', 'right')}
-                {th('Frist', 'urgency', 'right')}
-                {th('Wicht', 'importance', 'right')}
-                {th('Prio', 'prio', 'right')}
-                <th style={{ borderBottom: '2px solid #E1E5E8' }} aria-label="Aktionen" />
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((t) => (
-                <tr key={t.id} onClick={() => onEdit(t)} style={{ cursor: 'pointer', borderBottom: '1px solid #EAEDEF', background: t.zug ? ZUG_ROW_BG : undefined }}>
-                  <td style={{ ...taskCellStyle, color: C.dk1, fontWeight: 700 }}>
-                    {(() => {
-                      const pname = t.projectId ? s.projects.find((p) => p.id === t.projectId)?.name : null;
-                      const info = [...(withCategory ? [CATEGORY_LABELS[safeCategory(t.category)]] : []), ...(pname ? [pname] : [])];
-                      return info.length ? (
-                        <div style={{ fontSize: 10, fontWeight: 500, color: C.muted, marginBottom: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{info.join(' · ')}</div>
-                      ) : null;
-                    })()}
-                    {t.title}
-                    {t.photo && (
-                      <span title="Foto vorhanden" aria-label="Foto vorhanden" style={{ marginLeft: 5, fontSize: 11 }}>📷</span>
-                    )}
-                    {(() => {
-                      const items = (t.checklist ?? []).filter((c) => c.text.trim() !== '');
-                      if (items.length === 0) return null;
-                      const done = items.filter((c) => c.done).length;
-                      return (
-                        <div style={{ fontSize: 11, fontWeight: 500, color: C.muted, marginTop: 2 }}>
-                          ✓ {done}/{items.length}
-                        </div>
-                      );
-                    })()}
-                    {t.drawing && (
-                      <img
-                        src={t.drawing}
-                        alt="Skizze"
-                        style={{ display: 'block', marginTop: 4, maxWidth: '100%', height: 28, objectFit: 'contain', objectPosition: 'left', border: '1px solid #EAEDEF' }}
-                      />
-                    )}
-                  </td>
-                  <td style={taskNumCell}>{fmtDur(t.plannedMin)}</td>
-                  <td style={taskNumCell} title={URGENCY_LABELS[t.urgency]}>{urgencyRank(t.urgency) + 1}</td>
-                  <td style={taskNumCell} title={IMPORTANCE_LABELS[t.importance]}>{t.importance + 1}</td>
-                  <td style={{ ...taskNumCell, color: C.dk1, fontWeight: 700 }}>{urgencyRank(t.urgency) + t.importance + 2}</td>
-                  <td style={{ ...taskCellStyle, padding: '6px 2px' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
-                      {startButton(t)}
-                      {erledigtButton(t)}
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+    <TaskTable
+      rows={rows}
+      projects={s.projects}
+      withCategory={withCategory}
+      runningId={runningId}
+      onEdit={onEdit}
+      onStart={onStart}
+      onComplete={onComplete}
+      sort={{ key: sortKey, dir: sortDir, onClick: clickSort }}
+    />
   );
 
   const categoryTable = (cat: TodoCategory) => {
@@ -1398,65 +1542,9 @@ function DailyTasksView(props: {
     );
   };
 
-  /** Tasks grouped by 2026 goal: pillar → initiative → tasks. Initiatives
-   *  without tasks are hidden unless "Alle Ziele anzeigen" is on; tasks whose
-   *  goalId is unset (or unknown) stay visible in "Ohne Ziel" at the end. */
-  const goalSection = () => {
-    const byInitiative = new Map<string, Todo[]>(GOAL_INITIATIVES.map((g) => [g.id, []]));
-    const unassigned: Todo[] = [];
-    for (const t of concrete) {
-      const list = t.goalId ? byInitiative.get(t.goalId) : undefined;
-      if (list) list.push(t);
-      else unassigned.push(t);
-    }
-    return (
-      <>
-        <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 16 }}>
-          <TaskPill text="Alle Ziele anzeigen" on={showAllGoals} onClick={() => setShowAllGoals((v) => !v)} />
-        </div>
-        {GOAL_PILLARS.map((pillar) => {
-          const inis = GOAL_INITIATIVES.filter((g) => g.pillarId === pillar.id && (showAllGoals || byInitiative.get(g.id)!.length > 0));
-          if (inis.length === 0) return null;
-          return (
-            <div key={pillar.id} style={{ marginBottom: 26 }}>
-              <div style={{ fontSize: 12, letterSpacing: '.1em', textTransform: 'uppercase', color: C.lt1, fontWeight: 700, background: pillar.color, padding: '7px 10px', marginBottom: 12 }}>
-                {pillar.name}
-              </div>
-              {inis.map((g) => {
-                const rows = byInitiative.get(g.id)!.slice().sort(cmp);
-                return (
-                  <div key={g.id} style={{ marginBottom: 16 }}>
-                    <div style={{ fontSize: 11, fontWeight: 700, color: pillar.color, lineHeight: 1.4, borderLeft: '3px solid ' + pillar.color, paddingLeft: 8, marginBottom: 6 }}>
-                      {g.name} <span style={{ color: C.muted }}>({rows.length})</span>
-                    </div>
-                    {rows.length === 0 ? (
-                      <div style={{ fontSize: 12, color: C.muted, padding: '2px 0 4px' }}>Keine Aufgaben.</div>
-                    ) : (
-                      taskTable(rows, true)
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          );
-        })}
-        <div style={{ marginBottom: 22 }}>
-          <div style={{ fontSize: 11, letterSpacing: '.12em', textTransform: 'uppercase', color: C.accent1, fontWeight: 700, marginBottom: 8 }}>
-            Ohne Ziel <span style={{ color: C.muted }}>({unassigned.length})</span>
-          </div>
-          {unassigned.length === 0 ? (
-            <div style={{ fontSize: 12, color: C.muted, padding: '2px 0 4px' }}>Alle Aufgaben sind einem Ziel zugeordnet.</div>
-          ) : (
-            taskTable(unassigned.slice().sort(cmp), true)
-          )}
-        </div>
-      </>
-    );
-  };
-
   const modeBar = (
     <div style={{ display: 'flex', border: '1px solid #D5DBDF', background: C.lt2, overflow: 'hidden', marginBottom: 18 }}>
-      {([['kategorien', 'Kategorien'], ['liste', 'Priorität'], ['frist', 'Fristigkeit'], ['ziele', 'Ziele']] as const).map(([k, lbl]) => (
+      {([['kategorien', 'Kategorien'], ['liste', 'Priorität'], ['frist', 'Fristigkeit']] as const).map(([k, lbl]) => (
         <button key={k} type="button" onClick={() => switchMode(k)} style={{ flex: '1 1 auto', padding: '8px 3px', fontSize: 12, fontWeight: 700, textAlign: 'center', color: listMode === k ? C.lt1 : '#5E7184', background: listMode === k ? C.accent1 : 'transparent' }}>
           {lbl}
         </button>
@@ -1486,8 +1574,6 @@ function DailyTasksView(props: {
 
           {listMode === 'kategorien' ? (
             (['projekt', 'akquise', 'intern'] as TodoCategory[]).map((c) => categoryTable(c))
-          ) : listMode === 'ziele' ? (
-            goalSection()
           ) : (
             <div style={{ marginBottom: 22 }}>
               {concrete.length === 0 ? (
@@ -1516,8 +1602,8 @@ function DailyTasksView(props: {
                       <span style={{ fontSize: 13, color: C.muted }}>(ohne Titel)</span>
                     )}
                     <span style={{ flex: '1 1 auto' }} />
-                    {startButton(t)}
-                    {erledigtButton(t)}
+                    <TaskStartButton todo={t} runningId={runningId} onStart={onStart} />
+                    <TaskDoneButton todo={t} onComplete={onComplete} />
                   </div>
                 ))}
               </div>
@@ -1533,6 +1619,214 @@ function DailyTasksView(props: {
         </>
       )}
     </section>
+  );
+}
+
+/* ======================= ZIELE 2026 ======================= */
+function GoalsView(props: {
+  state: AppState;
+  /** the focus-countdown panel, rendered above the goals while a task is running */
+  countdown: React.ReactNode;
+  runningId: string | null;
+  onAddInitiative: (goalId: string) => void;
+  onEditInitiative: (ini: Initiative) => void;
+  onAddTask: (initiativeId: string) => void;
+  onEdit: (t: Todo) => void;
+  onStart: (t: Todo) => void;
+  onComplete: (id: string) => void;
+}) {
+  const { state: s, countdown, runningId, onAddInitiative, onEditInitiative, onAddTask, onEdit, onStart, onComplete } = props;
+  // expanded goals (accordion); collapsed by default
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const toggle = (id: string) =>
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+
+  const tasks = s.todos.filter((t) => !t.archived && t.title.trim() !== '');
+  const byInitiative = new Map<string, Todo[]>();
+  for (const t of tasks) {
+    if (!t.initiativeId) continue;
+    const list = byInitiative.get(t.initiativeId);
+    if (list) list.push(t);
+    else byInitiative.set(t.initiativeId, [t]);
+  }
+
+  const initiativeBlock = (ini: Initiative, removed: boolean) => {
+    const rows = (byInitiative.get(ini.id) ?? []).slice().sort(prioCmp);
+    return (
+      <div key={ini.id} style={{ marginBottom: 18 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ flex: '1 1 auto', minWidth: 0, fontSize: 14, fontWeight: 700, color: C.dk1, wordBreak: 'break-word' }}>
+            {ini.name}
+            {removed && <span style={{ color: C.muted, fontWeight: 500 }}> (entfernt)</span>}
+            <span style={{ color: C.muted, fontWeight: 500 }}> ({rows.length})</span>
+          </div>
+          {!removed && (
+            <button type="button" onClick={() => onEditInitiative(ini)} title="Initiative bearbeiten" style={moveBtnStyle(C.dk1, C.lt2, false)}>
+              ✎
+            </button>
+          )}
+        </div>
+        {ini.description.trim() !== '' && (
+          <div style={{ fontSize: 12, color: C.greyFooter, lineHeight: 1.45, marginTop: 3, whiteSpace: 'pre-wrap' }}>{ini.description}</div>
+        )}
+        <div style={{ marginTop: 8 }}>
+          {rows.length === 0 ? (
+            <div style={{ fontSize: 12, color: C.muted }}>Keine Aufgaben.</div>
+          ) : (
+            <TaskTable rows={rows} projects={s.projects} withCategory={true} runningId={runningId} onEdit={onEdit} onStart={onStart} onComplete={onComplete} />
+          )}
+        </div>
+        {!removed && (
+          <button type="button" onClick={() => onAddTask(ini.id)} style={{ marginTop: 8, padding: '7px 12px', background: C.lt2, color: C.dk1, fontSize: 12, fontWeight: 700 }}>
+            + Aufgabe
+          </button>
+        )}
+      </div>
+    );
+  };
+
+  const goalRow = (g: Goal, color: string) => {
+    const inis = s.initiatives
+      .filter((i) => i.goalId === g.id && !i.archived)
+      .sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name, 'de'));
+    // soft-deleted initiatives keep their tasks visible until they are reassigned
+    const removedInis = s.initiatives.filter((i) => i.goalId === g.id && i.archived && (byInitiative.get(i.id)?.length ?? 0) > 0);
+    const taskCount = [...inis, ...removedInis].reduce((a, i) => a + (byInitiative.get(i.id)?.length ?? 0), 0);
+    const open = expanded.has(g.id);
+    return (
+      <div key={g.id} style={{ borderBottom: '1px solid #EAEDEF' }}>
+        <button
+          type="button"
+          onClick={() => toggle(g.id)}
+          style={{ width: '100%', display: 'flex', alignItems: 'flex-start', gap: 8, padding: '10px 2px', background: 'transparent', textAlign: 'left', cursor: 'pointer' }}
+        >
+          <span style={{ flex: '0 0 auto', width: 14, fontSize: 11, color, fontWeight: 700, lineHeight: '17px' }}>{open ? '▾' : '▸'}</span>
+          <span style={{ flex: '1 1 auto', minWidth: 0 }}>
+            <span style={{ display: 'block', fontSize: 13, fontWeight: 700, color: C.dk1, lineHeight: 1.35, wordBreak: 'break-word' }}>{g.name}</span>
+            <span style={{ display: 'block', fontSize: 11, color: C.muted, marginTop: 2 }}>
+              {inis.length} {inis.length === 1 ? 'Initiative' : 'Initiativen'} · {taskCount} {taskCount === 1 ? 'Aufgabe' : 'Aufgaben'}
+            </span>
+          </span>
+        </button>
+        {open && (
+          <div style={{ padding: '2px 0 14px 22px' }}>
+            {inis.map((i) => initiativeBlock(i, false))}
+            {removedInis.map((i) => initiativeBlock(i, true))}
+            <button
+              type="button"
+              onClick={() => onAddInitiative(g.id)}
+              style={{ padding: '7px 12px', border: '1px solid ' + color, background: C.lt1, color, fontSize: 12, fontWeight: 700 }}
+            >
+              + Initiative
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <section style={{ padding: '18px 20px 36px' }}>
+      <div style={{ marginBottom: 16 }}>
+        <div style={{ fontSize: 11, letterSpacing: '.14em', textTransform: 'uppercase', color: C.greyFooter, fontWeight: 700 }}>Ziele 2026</div>
+        <div style={{ fontSize: 13, color: C.greyFooter, marginTop: 3 }}>Initiativen und Aufgaben je Ziel – Ziel antippen zum Auf-/Zuklappen.</div>
+      </div>
+
+      {countdown}
+
+      {GOAL_PILLARS.map((pillar) => (
+        <div key={pillar.id} style={{ marginBottom: 24 }}>
+          <div style={{ fontSize: 12, letterSpacing: '.1em', textTransform: 'uppercase', color: C.lt1, fontWeight: 700, background: pillar.color, padding: '7px 10px' }}>
+            {pillar.name}
+          </div>
+          {GOALS.filter((g) => g.pillarId === pillar.id).map((g) => goalRow(g, pillar.color))}
+        </div>
+      ))}
+    </section>
+  );
+}
+
+/* ======================= INITIATIVE EDITOR ======================= */
+function InitiativeSheet(props: {
+  goalName: string;
+  initial: Initiative | null;
+  onSave: (name: string, description: string) => void;
+  onDelete?: () => void;
+  onClose: () => void;
+}) {
+  const { goalName, initial, onSave, onDelete, onClose } = props;
+  const [name, setName] = useState(initial?.name ?? '');
+  const [description, setDescription] = useState(initial?.description ?? '');
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const canSave = name.trim() !== '';
+
+  const label = (txt: string) => (
+    <div style={{ fontSize: 11, letterSpacing: '.12em', textTransform: 'uppercase', color: C.greyFooter, fontWeight: 700, margin: '16px 0 8px' }}>{txt}</div>
+  );
+
+  return (
+    <div onClick={onClose} style={{ position: 'absolute', inset: 0, background: 'rgba(14,23,33,.4)', zIndex: 30, display: 'flex', alignItems: 'flex-end', animation: 'tkFade .18s ease' }}>
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{ width: '100%', maxHeight: '92vh', overflowY: 'auto', background: C.lt1, animation: 'tkRise .26s cubic-bezier(.16,.84,.44,1)', boxShadow: '0 -8px 30px rgba(14,23,33,.2)' }}
+      >
+        <div style={{ background: C.accent1, padding: '14px 20px 16px' }}>
+          <div style={{ width: 38, height: 4, background: 'rgba(255,255,255,.45)', margin: '0 auto 14px' }} />
+          <div style={{ fontSize: 20, fontWeight: 700, color: C.lt1 }}>{initial ? 'Initiative bearbeiten' : 'Neue Initiative'}</div>
+          <div style={{ fontSize: 12, color: 'rgba(255,255,255,.85)', marginTop: 4, lineHeight: 1.4 }}>{goalName}</div>
+        </div>
+        <div style={{ padding: '4px 20px 24px' }}>
+          {label('Name')}
+          <input
+            type="text"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Wie heißt die Initiative?"
+            style={{ width: '100%', border: '1px solid ' + (canSave ? '#D5DBDF' : C.critical), padding: '11px 12px', fontSize: 15, color: C.dk1, background: C.lt2, outline: 'none' }}
+          />
+
+          {label('Beschreibung')}
+          <textarea
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            placeholder="Worum geht es, was ist das Zielbild?"
+            style={{ width: '100%', height: 88, resize: 'none', border: '1px solid #D5DBDF', padding: '11px 12px', fontSize: 14, lineHeight: 1.45, color: C.dk1, outline: 'none', background: C.lt2 }}
+          />
+
+          <div style={{ display: 'flex', gap: 10, marginTop: 22 }}>
+            <button type="button" onClick={onClose} style={{ flex: 1, padding: 13, background: C.lt2, color: C.dk1, fontSize: 14, fontWeight: 700 }}>Abbrechen</button>
+            <button
+              type="button"
+              onClick={() => { if (canSave) onSave(name.trim(), description.trim()); }}
+              disabled={!canSave}
+              style={{ flex: 2, padding: 13, background: canSave ? C.accent1 : '#C7CFD4', color: C.lt1, fontSize: 14, fontWeight: 700, cursor: canSave ? 'pointer' : 'not-allowed' }}
+            >
+              Speichern
+            </button>
+          </div>
+
+          {onDelete &&
+            (confirmDelete ? (
+              <div style={{ marginTop: 12, padding: '12px 13px', background: '#FBE9F0', border: '1px solid ' + C.critical }}>
+                <div style={{ fontSize: 13, color: C.dk1, fontWeight: 500, marginBottom: 10 }}>
+                  Diese Initiative wirklich entfernen? Zugeordnete Aufgaben bleiben erhalten.
+                </div>
+                <div style={{ display: 'flex', gap: 10 }}>
+                  <button type="button" onClick={() => setConfirmDelete(false)} style={{ flex: 1, padding: 11, background: C.lt2, color: C.dk1, fontSize: 13, fontWeight: 700 }}>Abbrechen</button>
+                  <button type="button" onClick={onDelete} style={{ flex: 1, padding: 11, background: C.critical, color: C.lt1, fontSize: 13, fontWeight: 700 }}>Entfernen</button>
+                </div>
+              </div>
+            ) : (
+              <button type="button" onClick={() => setConfirmDelete(true)} style={{ width: '100%', marginTop: 10, padding: 11, background: 'transparent', color: C.critical, fontSize: 13, fontWeight: 700 }}>Initiative entfernen</button>
+            ))}
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -1605,6 +1899,9 @@ function compressPhoto(file: File): Promise<string> {
 function TodoSheet(props: {
   initial: Todo | null;
   projects: Project[];
+  initiatives: Initiative[];
+  /** preselected initiative for a new task created from the goals tab */
+  presetInitiativeId?: string | null;
   onSave: (t: Todo) => void;
   onDelete?: () => void;
   /** Persist a confirmed log entry immediately (already-saved tasks only), so
@@ -1614,14 +1911,14 @@ function TodoSheet(props: {
   onDeleteLog?: (todoId: string, entry: TodoLogEntry) => void;
   onClose: () => void;
 }) {
-  const { initial, projects, onSave, onDelete, onAddLog, onDeleteLog, onClose } = props;
+  const { initial, projects, initiatives, presetInitiativeId, onSave, onDelete, onAddLog, onDeleteLog, onClose } = props;
   const [title, setTitle] = useState(initial?.title ?? '');
   const [projectId, setProjectId] = useState<string | null>(initial?.projectId ?? null);
   const [plannedMin, setPlannedMin] = useState(initial?.plannedMin ?? 30);
   const [urgency, setUrgency] = useState(initial?.urgency ?? 2);
   const [importance, setImportance] = useState(initial?.importance ?? 2);
   const [zug, setZug] = useState<boolean>(initial?.zug ?? false);
-  const [goalId, setGoalId] = useState<string | null>(initial?.goalId ?? null);
+  const [initiativeId, setInitiativeId] = useState<string | null>(initial?.initiativeId ?? presetInitiativeId ?? null);
   const [photo, setPhoto] = useState<string | null>(initial?.photo ?? null);
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoZoom, setPhotoZoom] = useState(false);
@@ -1685,7 +1982,7 @@ function TodoSheet(props: {
       // sub-activities are no longer captured here – existing ones pass through
       checklist: initial?.checklist ?? [],
       log,
-      goalId,
+      initiativeId,
     };
   }
   function save() {
@@ -1747,25 +2044,35 @@ function TodoSheet(props: {
             <div style={{ fontSize: 11, color: C.critical, marginTop: 6 }}>Pflichtfeld – die Aufgabe wird der Kategorie des Projekts zugeordnet.</div>
           )}
 
-          {label('Ziel 2026')}
+          {label('Initiative (Ziele 2026)')}
           <select
-            value={goalId ?? ''}
-            onChange={(e) => setGoalId(e.target.value || null)}
+            value={initiativeId ?? ''}
+            onChange={(e) => setInitiativeId(e.target.value || null)}
             style={{ width: '100%', border: '1px solid #D5DBDF', padding: '11px 12px', fontSize: 14, color: C.dk1, background: C.lt2, outline: 'none' }}
           >
-            <option value="">— Kein Ziel —</option>
-            {GOAL_PILLARS.map((pillar) => (
-              <optgroup key={pillar.id} label={pillar.name}>
-                {GOAL_INITIATIVES.filter((g) => g.pillarId === pillar.id).map((g) => (
-                  <option key={g.id} value={g.id}>{g.name}</option>
-                ))}
-              </optgroup>
-            ))}
-            {goalId && !GOAL_INITIATIVES.some((g) => g.id === goalId) && (
-              <optgroup label="Unbekannt">
-                <option value={goalId}>({goalId})</option>
-              </optgroup>
-            )}
+            <option value="">— Keine —</option>
+            {GOALS.map((g) => {
+              const inis = initiatives.filter((i) => i.goalId === g.id && !i.archived).sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name, 'de'));
+              if (inis.length === 0) return null;
+              return (
+                <optgroup key={g.id} label={g.name}>
+                  {inis.map((i) => (
+                    <option key={i.id} value={i.id}>{i.name}</option>
+                  ))}
+                </optgroup>
+              );
+            })}
+            {(() => {
+              const sel = initiativeId ? initiatives.find((i) => i.id === initiativeId) : null;
+              if (initiativeId && (!sel || sel.archived)) {
+                return (
+                  <optgroup label="Entfernt">
+                    <option value={initiativeId}>{sel ? `${sel.name} (entfernt)` : '(unbekannt)'}</option>
+                  </optgroup>
+                );
+              }
+              return null;
+            })()}
           </select>
 
           {label('Aufgabe')}

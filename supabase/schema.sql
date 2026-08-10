@@ -80,7 +80,7 @@ create table if not exists public.todos (
   archived    boolean not null default false,          -- hidden from lists after "Erledigt"
   checklist   jsonb not null default '[]'::jsonb,       -- sub-activities (legacy; no longer captured)
   log         jsonb not null default '[]'::jsonb,       -- logged actions [{at, text}], newest first
-  goal_id     text,                                      -- 2026 goal initiative id (see src/goals.ts); null = not assigned
+  initiative_id text,                                    -- Initiative this task belongs to (Ziele 2026); null = not assigned
   created_at  timestamptz not null default now()
 );
 
@@ -93,7 +93,7 @@ alter table public.todos add column if not exists actual_min integer;
 alter table public.todos add column if not exists completed_at text;
 alter table public.todos add column if not exists photo text;
 alter table public.todos add column if not exists log jsonb not null default '[]'::jsonb;
-alter table public.todos add column if not exists goal_id text;
+alter table public.todos add column if not exists initiative_id text;
 
 create index if not exists todos_user_idx on public.todos (user_id, created_at);
 
@@ -106,6 +106,31 @@ create policy "todos are owned"
   using (user_id = auth.uid())
   with check (user_id = auth.uid());
 
+-- ============================ initiatives ============================
+-- "Ziele 2026": user-created initiatives that contribute to one of the fixed
+-- 2026 goals (goal_id references the hardcoded ids in src/goals.ts).
+create table if not exists public.initiatives (
+  id          text primary key,                       -- client-generated id
+  user_id     uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  goal_id     text not null,                          -- 2026 goal id (see src/goals.ts)
+  name        text not null,
+  description text not null default '',
+  sort        integer not null default 0,             -- manual order within its goal
+  archived    boolean not null default false,         -- soft-deleted, history kept
+  created_at  timestamptz not null default now()
+);
+
+create index if not exists initiatives_user_idx on public.initiatives (user_id, created_at);
+
+alter table public.initiatives enable row level security;
+
+drop policy if exists "initiatives are owned" on public.initiatives;
+create policy "initiatives are owned"
+  on public.initiatives
+  for all
+  using (user_id = auth.uid())
+  with check (user_id = auth.uid());
+
 -- ============================ realtime ============================
 -- Live-Sync zwischen Geräten: die Tabellen in die Realtime-Publication
 -- aufnehmen, damit Änderungen sofort an die anderen Sessions gepusht werden.
@@ -114,6 +139,7 @@ create policy "todos are owned"
 alter table public.todos replica identity full;
 alter table public.projects replica identity full;
 alter table public.segments replica identity full;
+alter table public.initiatives replica identity full;
 -- (Idempotent – ein erneutes Hinzufügen zur Publication wird ignoriert.)
 do $$ begin
   alter publication supabase_realtime add table public.todos;
@@ -123,4 +149,7 @@ do $$ begin
 exception when duplicate_object then null; end $$;
 do $$ begin
   alter publication supabase_realtime add table public.segments;
+exception when duplicate_object then null; end $$;
+do $$ begin
+  alter publication supabase_realtime add table public.initiatives;
 exception when duplicate_object then null; end $$;
