@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ChangeEvent, type CSSProperties } from 'react';
-import type { ChecklistItem, Gap, Initiative, Project, ReportPeriod, Segment, Tab, TileLayout, Todo, TodoCategory, TodoLogEntry } from './types';
+import type { ChecklistItem, Gap, GoalPref, Initiative, Priority, Project, ReportPeriod, Segment, Tab, TileLayout, Todo, TodoCategory, TodoLogEntry } from './types';
 import { C, PALETTE } from './theme';
 import { fmtClock, fmtDur, nowMinutes } from './lib/time';
 import { periodRange } from './lib/aggregate';
@@ -8,12 +8,14 @@ import { GOALS, GOAL_PILLARS, type Goal } from './goals';
 import { Login } from './components/Login';
 import { SetPassword } from './components/SetPassword';
 import {
+  loadGoalPrefs,
   loadInitiatives,
   loadProjects,
   loadSegments,
   loadTodos,
   localISODate,
   seedDefaultProjects,
+  syncGoalPrefs,
   syncInitiatives,
   syncProjects,
   syncSegments,
@@ -50,12 +52,24 @@ function safeCategory(c: unknown): TodoCategory {
   return isCategory(c) ? c : 'projekt';
 }
 
+/** Priority of goals/initiatives in the goals tab (order = sort order). */
+const PRIORITIES: Priority[] = ['high', 'medium', 'low'];
+const PRIORITY_LABELS: Record<Priority, string> = { high: 'High', medium: 'Medium', low: 'Low' };
+const PRIORITY_COLORS: Record<Priority, string> = { high: '#C0392B', medium: '#E8772E', low: '#9AA7B0' };
+function priorityRank(p: Priority): number {
+  return PRIORITIES.indexOf(p);
+}
+function safePriority(p: unknown): Priority {
+  return p === 'high' || p === 'low' ? p : 'medium';
+}
+
 
 interface AppState {
   projects: Project[];
   segments: Segment[];
   todos: Todo[];
   initiatives: Initiative[];
+  goalPrefs: GoalPref[];
   activeId: string | null;
   paused: boolean;
   pausedPid: string | null;
@@ -138,16 +152,17 @@ function sinkDone(cl: ChecklistItem[]): ChecklistItem[] {
 }
 
 /** Compact signature of the persisted data, used to avoid redundant cloud writes. */
-function dataSignature(projects: Project[], segments: Segment[], todos: Todo[], initiatives: Initiative[]): string {
+function dataSignature(projects: Project[], segments: Segment[], todos: Todo[], initiatives: Initiative[], goalPrefs: GoalPref[]): string {
   return JSON.stringify({
     p: projects.map((p) => [p.id, p.code ?? '', p.name, p.color, p.category, p.sort, p.archived ?? false]),
     s: segments.map((s) => [s.id, s.pid, s.start, s.end, s.activity, s.plannedEnd ?? null, s.checklist ?? [], s.todoId ?? null]),
     t: todos.map((t) => [t.id, t.title, t.category, t.projectId, t.plannedMin, t.actualMin ?? null, t.completedAt ?? null, t.urgency, t.importance, t.drawing, t.photo ?? null, t.zug, t.archived, t.checklist ?? [], t.log ?? [], t.initiativeId ?? null]),
-    i: initiatives.map((i) => [i.id, i.goalId, i.name, i.description, i.sort, i.archived ?? false]),
+    i: initiatives.map((i) => [i.id, i.goalId, i.name, i.description, i.priority, i.sort, i.archived ?? false]),
+    g: goalPrefs.map((g) => [g.goalId, g.priority]).sort((a, b) => (a[0] < b[0] ? -1 : 1)),
   });
 }
 
-function loadPersisted(): Pick<AppState, 'projects' | 'segments' | 'tileLayout' | 'todos' | 'initiatives'> | null {
+function loadPersisted(): Pick<AppState, 'projects' | 'segments' | 'tileLayout' | 'todos' | 'initiatives' | 'goalPrefs'> | null {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
@@ -164,7 +179,8 @@ function loadPersisted(): Pick<AppState, 'projects' | 'segments' | 'tileLayout' 
       segments: data.segments ?? [],
       tileLayout: data.tileLayout ?? 'grid',
       todos: data.todos ?? [],
-      initiatives: data.initiatives ?? [],
+      initiatives: (data.initiatives ?? []).map((i: Initiative) => ({ ...i, priority: safePriority(i.priority) })),
+      goalPrefs: data.goalPrefs ?? [],
     };
   } catch {
     return null;
@@ -179,6 +195,7 @@ function initialState(): AppState {
     segments: persisted?.segments ?? SEED_SEGMENTS,
     todos: persisted?.todos ?? [],
     initiatives: persisted?.initiatives ?? [],
+    goalPrefs: persisted?.goalPrefs ?? [],
     activeId: null,
     paused: false,
     pausedPid: null,
@@ -270,12 +287,18 @@ export default function App() {
         } catch (e) {
           console.error('Supabase todos load failed (run schema.sql?)', e);
         }
-        // best-effort as well: the initiatives table may not exist yet
+        // best-effort as well: the initiatives/goal_prefs tables may not exist yet
         let initiatives: Initiative[] = [];
         try {
           initiatives = await loadInitiatives();
         } catch (e) {
           console.error('Supabase initiatives load failed (run schema.sql?)', e);
+        }
+        let goalPrefs: GoalPref[] = [];
+        try {
+          goalPrefs = await loadGoalPrefs();
+        } catch (e) {
+          console.error('Supabase goal_prefs load failed (run schema.sql?)', e);
         }
         if (!active) return;
         setStateRaw((prev) => ({
@@ -284,13 +307,14 @@ export default function App() {
           segments,
           todos,
           initiatives,
+          goalPrefs,
           activeId: null,
           paused: false,
           pausedPid: null,
           sheetSegId: null,
           fillGap: null,
         }));
-        lastSyncRef.current = dataSignature(projects, segments, todos, initiatives);
+        lastSyncRef.current = dataSignature(projects, segments, todos, initiatives, goalPrefs);
       } catch (e) {
         console.error('Supabase load failed', e);
       } finally {
@@ -305,7 +329,7 @@ export default function App() {
   // write changes back to Supabase (debounced, skips no-op changes)
   useEffect(() => {
     if (!isSupabaseConfigured || !supabase || !userEmail || !dataLoaded) return;
-    const signature = dataSignature(state.projects, state.segments, state.todos, state.initiatives);
+    const signature = dataSignature(state.projects, state.segments, state.todos, state.initiatives, state.goalPrefs);
     if (signature === lastSyncRef.current) return;
     const t = setTimeout(async () => {
       try {
@@ -321,6 +345,11 @@ export default function App() {
           console.error('Supabase initiatives sync failed (run schema.sql?)', e);
         }
         try {
+          await syncGoalPrefs(state.goalPrefs);
+        } catch (e) {
+          console.error('Supabase goal_prefs sync failed (run schema.sql?)', e);
+        }
+        try {
           await syncTodos(state.todos);
         } catch (e) {
           console.error('Supabase todos sync failed (run schema.sql?)', e);
@@ -331,7 +360,7 @@ export default function App() {
       }
     }, 1200);
     return () => clearTimeout(t);
-  }, [state.projects, state.segments, state.todos, state.initiatives, userEmail, dataLoaded]);
+  }, [state.projects, state.segments, state.todos, state.initiatives, state.goalPrefs, userEmail, dataLoaded]);
 
   // ---------- live sync (pull) ----------
   // Re-read the cloud data and apply it – but only when there are no unsynced
@@ -343,24 +372,30 @@ export default function App() {
     const cur = stateRef.current;
     if (!cur) return;
     // pending local edits → don't overwrite; the next event/focus reconciles
-    if (dataSignature(cur.projects, cur.segments, cur.todos, cur.initiatives) !== lastSyncRef.current) return;
+    if (dataSignature(cur.projects, cur.segments, cur.todos, cur.initiatives, cur.goalPrefs) !== lastSyncRef.current) return;
     try {
       const projects = await loadProjects();
       const segments = await loadSegments(localISODate());
       const todos = await loadTodos();
-      // best-effort: keep the local list while the initiatives table is missing
+      // best-effort: keep the local lists while the tables are missing
       let initiatives = cur.initiatives;
       try {
         initiatives = await loadInitiatives();
       } catch {
         /* run schema.sql */
       }
-      const remoteSig = dataSignature(projects, segments, todos, initiatives);
+      let goalPrefs = cur.goalPrefs;
+      try {
+        goalPrefs = await loadGoalPrefs();
+      } catch {
+        /* run schema.sql */
+      }
+      const remoteSig = dataSignature(projects, segments, todos, initiatives, goalPrefs);
       if (remoteSig === lastSyncRef.current) return; // nothing new
       setStateRaw((prev) => {
         // re-check the snapshot is still clean (no edit slipped in during the fetch)
-        if (dataSignature(prev.projects, prev.segments, prev.todos, prev.initiatives) !== lastSyncRef.current) return prev;
-        return { ...prev, projects, segments, todos, initiatives };
+        if (dataSignature(prev.projects, prev.segments, prev.todos, prev.initiatives, prev.goalPrefs) !== lastSyncRef.current) return prev;
+        return { ...prev, projects, segments, todos, initiatives, goalPrefs };
       });
       lastSyncRef.current = remoteSig;
     } catch (e) {
@@ -389,6 +424,7 @@ export default function App() {
         .on('postgres_changes', { event: '*', schema: 'public', table: 'projects', filter: `user_id=eq.${uid}` }, schedule)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'segments', filter: `user_id=eq.${uid}` }, schedule)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'initiatives', filter: `user_id=eq.${uid}` }, schedule)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'goal_prefs', filter: `user_id=eq.${uid}` }, schedule)
         .subscribe();
     })();
     return () => {
@@ -440,13 +476,14 @@ export default function App() {
           segments: state.segments,
           todos: state.todos,
           initiatives: state.initiatives,
+          goalPrefs: state.goalPrefs,
           tileLayout: state.tileLayout,
         }),
       );
     } catch {
       /* ignore quota / privacy-mode errors */
     }
-  }, [state.projects, state.segments, state.todos, state.initiatives, state.tileLayout]);
+  }, [state.projects, state.segments, state.todos, state.initiatives, state.goalPrefs, state.tileLayout]);
 
   // persist the running focus countdown (so it survives reloads)
   useEffect(() => {
@@ -562,16 +599,27 @@ export default function App() {
   }
 
   // ---------- initiatives (Ziele 2026) ----------
-  function saveInitiative(goalId: string, existing: Initiative | null, name: string, description: string) {
+  function saveInitiative(goalId: string, existing: Initiative | null, name: string, description: string, priority: Priority) {
     setState((s) => {
       if (existing) {
-        return { initiatives: s.initiatives.map((i) => (i.id === existing.id ? { ...i, name, description } : i)) };
+        return { initiatives: s.initiatives.map((i) => (i.id === existing.id ? { ...i, name, description, priority } : i)) };
       }
       const inGoal = s.initiatives.filter((i) => i.goalId === goalId && !i.archived);
       const sort = inGoal.length ? Math.max(...inGoal.map((i) => i.sort)) + 1 : 0;
-      return { initiatives: s.initiatives.concat([{ id: 'i' + Date.now(), goalId, name, description, sort, archived: false }]) };
+      return { initiatives: s.initiatives.concat([{ id: 'i' + Date.now(), goalId, name, description, priority, sort, archived: false }]) };
     });
     setIniSheet(null);
+  }
+  /** Set the priority of one of the fixed 2026 goals (per-user setting). */
+  function setGoalPriority(goalId: string, priority: Priority) {
+    setState((s) => {
+      const exists = s.goalPrefs.some((g) => g.goalId === goalId);
+      return {
+        goalPrefs: exists
+          ? s.goalPrefs.map((g) => (g.goalId === goalId ? { ...g, priority } : g))
+          : s.goalPrefs.concat([{ goalId, priority }]),
+      };
+    });
   }
   /** Soft-delete an initiative: hidden from the goals view & assignment, but
    *  kept so tasks that reference it stay visible ("(entfernt)"). */
@@ -757,6 +805,7 @@ export default function App() {
               onEdit={(t) => setTodoSheet(t)}
               onStart={startCountdown}
               onComplete={requestComplete}
+              onSetGoalPriority={setGoalPriority}
             />
           )}
 
@@ -798,7 +847,7 @@ export default function App() {
             key={iniSheet.initiative?.id ?? 'new-' + iniSheet.goalId}
             goalName={GOALS.find((g) => g.id === iniSheet.goalId)?.name ?? ''}
             initial={iniSheet.initiative}
-            onSave={(name, description) => saveInitiative(iniSheet.goalId, iniSheet.initiative, name, description)}
+            onSave={(name, description, priority) => saveInitiative(iniSheet.goalId, iniSheet.initiative, name, description, priority)}
             onDelete={iniSheet.initiative ? () => deleteInitiative(iniSheet.initiative!.id) : undefined}
             onClose={() => setIniSheet(null)}
           />
@@ -1634,10 +1683,14 @@ function GoalsView(props: {
   onEdit: (t: Todo) => void;
   onStart: (t: Todo) => void;
   onComplete: (id: string) => void;
+  onSetGoalPriority: (goalId: string, priority: Priority) => void;
 }) {
-  const { state: s, countdown, runningId, onAddInitiative, onEditInitiative, onAddTask, onEdit, onStart, onComplete } = props;
+  const { state: s, countdown, runningId, onAddInitiative, onEditInitiative, onAddTask, onEdit, onStart, onComplete, onSetGoalPriority } = props;
   // expanded goals (accordion); collapsed by default
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  // show only goals of this priority ('alle' = no filter)
+  const [prioFilter, setPrioFilter] = useState<'alle' | Priority>('alle');
+  const goalPriority = (goalId: string): Priority => safePriority(s.goalPrefs.find((g) => g.goalId === goalId)?.priority);
   const toggle = (id: string) =>
     setExpanded((prev) => {
       const next = new Set(prev);
@@ -1665,6 +1718,20 @@ function GoalsView(props: {
             {removed && <span style={{ color: C.muted, fontWeight: 500 }}> (entfernt)</span>}
             <span style={{ color: C.muted, fontWeight: 500 }}> ({rows.length})</span>
           </div>
+          <span
+            style={{
+              flex: '0 0 auto',
+              padding: '2px 6px',
+              fontSize: 9,
+              fontWeight: 700,
+              letterSpacing: '.06em',
+              textTransform: 'uppercase',
+              color: C.lt1,
+              background: removed ? '#C7CFD4' : PRIORITY_COLORS[ini.priority],
+            }}
+          >
+            {PRIORITY_LABELS[ini.priority]}
+          </span>
           {!removed && (
             <button type="button" onClick={() => onEditInitiative(ini)} title="Initiative bearbeiten" style={moveBtnStyle(C.dk1, C.lt2, false)}>
               ✎
@@ -1691,9 +1758,10 @@ function GoalsView(props: {
   };
 
   const goalRow = (g: Goal, color: string) => {
+    const prio = goalPriority(g.id);
     const inis = s.initiatives
       .filter((i) => i.goalId === g.id && !i.archived)
-      .sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name, 'de'));
+      .sort((a, b) => priorityRank(a.priority) - priorityRank(b.priority) || a.sort - b.sort || a.name.localeCompare(b.name, 'de'));
     // soft-deleted initiatives keep their tasks visible until they are reassigned
     const removedInis = s.initiatives.filter((i) => i.goalId === g.id && i.archived && (byInitiative.get(i.id)?.length ?? 0) > 0);
     const taskCount = [...inis, ...removedInis].reduce((a, i) => a + (byInitiative.get(i.id)?.length ?? 0), 0);
@@ -1711,6 +1779,28 @@ function GoalsView(props: {
             <span style={{ display: 'block', fontSize: 11, color: C.muted, marginTop: 2 }}>
               {inis.length} {inis.length === 1 ? 'Initiative' : 'Initiativen'} · {taskCount} {taskCount === 1 ? 'Aufgabe' : 'Aufgaben'}
             </span>
+          </span>
+          <span
+            role="button"
+            title="Priorität ändern (tippen)"
+            onClick={(e) => {
+              e.stopPropagation();
+              onSetGoalPriority(g.id, PRIORITIES[(priorityRank(prio) + 1) % PRIORITIES.length]);
+            }}
+            style={{
+              flex: '0 0 auto',
+              padding: '3px 8px',
+              fontSize: 10,
+              fontWeight: 700,
+              letterSpacing: '.06em',
+              textTransform: 'uppercase',
+              color: C.lt1,
+              background: PRIORITY_COLORS[prio],
+              cursor: 'pointer',
+              userSelect: 'none',
+            }}
+          >
+            {PRIORITY_LABELS[prio]}
           </span>
         </button>
         {open && (
@@ -1739,14 +1829,36 @@ function GoalsView(props: {
 
       {countdown}
 
-      {GOAL_PILLARS.map((pillar) => (
-        <div key={pillar.id} style={{ marginBottom: 24 }}>
-          <div style={{ fontSize: 12, letterSpacing: '.1em', textTransform: 'uppercase', color: C.lt1, fontWeight: 700, background: pillar.color, padding: '7px 10px' }}>
-            {pillar.name}
+      {/* priority filter for the goal list */}
+      <div style={{ display: 'flex', border: '1px solid #D5DBDF', background: C.lt2, overflow: 'hidden', marginBottom: 18 }}>
+        {([['alle', 'Alle'], ['high', 'High'], ['medium', 'Medium'], ['low', 'Low']] as const).map(([k, lbl]) => (
+          <button
+            key={k}
+            type="button"
+            onClick={() => setPrioFilter(k)}
+            style={{ flex: '1 1 auto', padding: '8px 3px', fontSize: 12, fontWeight: 700, textAlign: 'center', color: prioFilter === k ? C.lt1 : '#5E7184', background: prioFilter === k ? C.accent1 : 'transparent' }}
+          >
+            {lbl}
+          </button>
+        ))}
+      </div>
+
+      {GOAL_PILLARS.map((pillar) => {
+        const goals = GOALS.filter((g) => g.pillarId === pillar.id && (prioFilter === 'alle' || goalPriority(g.id) === prioFilter))
+          .sort((a, b) => priorityRank(goalPriority(a.id)) - priorityRank(goalPriority(b.id)) || GOALS.indexOf(a) - GOALS.indexOf(b));
+        if (goals.length === 0) return null;
+        return (
+          <div key={pillar.id} style={{ marginBottom: 24 }}>
+            <div style={{ fontSize: 12, letterSpacing: '.1em', textTransform: 'uppercase', color: C.lt1, fontWeight: 700, background: pillar.color, padding: '7px 10px' }}>
+              {pillar.name}
+            </div>
+            {goals.map((g) => goalRow(g, pillar.color))}
           </div>
-          {GOALS.filter((g) => g.pillarId === pillar.id).map((g) => goalRow(g, pillar.color))}
-        </div>
-      ))}
+        );
+      })}
+      {prioFilter !== 'alle' && GOALS.every((g) => goalPriority(g.id) !== prioFilter) && (
+        <div style={{ fontSize: 13, color: C.muted, padding: '4px 0' }}>Keine Ziele mit Priorität {PRIORITY_LABELS[prioFilter]}.</div>
+      )}
     </section>
   );
 }
@@ -1755,13 +1867,14 @@ function GoalsView(props: {
 function InitiativeSheet(props: {
   goalName: string;
   initial: Initiative | null;
-  onSave: (name: string, description: string) => void;
+  onSave: (name: string, description: string, priority: Priority) => void;
   onDelete?: () => void;
   onClose: () => void;
 }) {
   const { goalName, initial, onSave, onDelete, onClose } = props;
   const [name, setName] = useState(initial?.name ?? '');
   const [description, setDescription] = useState(initial?.description ?? '');
+  const [priority, setPriority] = useState<Priority>(initial?.priority ?? 'medium');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const canSave = name.trim() !== '';
 
@@ -1798,11 +1911,18 @@ function InitiativeSheet(props: {
             style={{ width: '100%', height: 88, resize: 'none', border: '1px solid #D5DBDF', padding: '11px 12px', fontSize: 14, lineHeight: 1.45, color: C.dk1, outline: 'none', background: C.lt2 }}
           />
 
+          {label('Priorität')}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            {PRIORITIES.map((p) => (
+              <TaskPill key={p} text={PRIORITY_LABELS[p]} on={priority === p} onClick={() => setPriority(p)} />
+            ))}
+          </div>
+
           <div style={{ display: 'flex', gap: 10, marginTop: 22 }}>
             <button type="button" onClick={onClose} style={{ flex: 1, padding: 13, background: C.lt2, color: C.dk1, fontSize: 14, fontWeight: 700 }}>Abbrechen</button>
             <button
               type="button"
-              onClick={() => { if (canSave) onSave(name.trim(), description.trim()); }}
+              onClick={() => { if (canSave) onSave(name.trim(), description.trim(), priority); }}
               disabled={!canSave}
               style={{ flex: 2, padding: 13, background: canSave ? C.accent1 : '#C7CFD4', color: C.lt1, fontSize: 14, fontWeight: 700, cursor: canSave ? 'pointer' : 'not-allowed' }}
             >
