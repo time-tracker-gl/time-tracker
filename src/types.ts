@@ -85,6 +85,9 @@ export interface Todo {
   checklist: ChecklistItem[];
   /** actions the user logged on this task, newest first */
   log?: TodoLogEntry[];
+  /** 2026 goal: id of the Matrix-Lead initiative this task contributes to
+   *  (see src/goals.ts); null = not assigned. */
+  goalId?: string | null;
 }
 export type TileLayout = 'grid' | 'sized' | 'list';
 export type ReportPeriod = 'heute' | 'woche' | 'monat' | 'jahr' | 'zeitraum';

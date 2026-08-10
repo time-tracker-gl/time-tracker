@@ -164,6 +164,7 @@ interface DbTodo {
   archived?: boolean | null;
   checklist?: ChecklistItem[] | null;
   log?: TodoLogEntry[] | null;
+  goal_id?: string | null;
 }
 
 export async function loadTodos(): Promise<Todo[]> {
@@ -187,6 +188,7 @@ export async function loadTodos(): Promise<Todo[]> {
     archived: t.archived ?? false,
     checklist: t.checklist ?? [],
     log: t.log ?? [],
+    goalId: t.goal_id ?? null,
   }));
 }
 
@@ -218,6 +220,7 @@ export async function syncTodos(todos: Todo[]): Promise<void> {
       archived: t.archived,
       checklist: t.checklist ?? [],
       log: t.log ?? [],
+      goal_id: t.goalId ?? null,
     }));
     let { error } = await supabase.from('todos').upsert(rows);
     // On a DB that predates newer columns (photo, log): drop the missing column
