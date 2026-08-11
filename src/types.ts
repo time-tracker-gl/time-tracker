@@ -47,7 +47,16 @@ export interface DaySegment extends Segment {
   day: string;
 }
 
-export type Tab = 'report' | 'tasks' | 'ziele' | 'admin';
+/** Bottom-nav entries; each of the four 2026 pillars is its own tab
+ *  ('pillar-<id>', ids from src/goals.ts). */
+export type Tab =
+  | 'report'
+  | 'tasks'
+  | 'admin'
+  | 'pillar-financial-growth'
+  | 'pillar-employee-centricity'
+  | 'pillar-client-centricity'
+  | 'pillar-operational-excellence';
 
 /** Priority of a 2026 goal or initiative; drives sorting and filtering in the
  *  goals tab. */
