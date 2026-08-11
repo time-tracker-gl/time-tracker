@@ -4,7 +4,7 @@ import { C, PALETTE } from './theme';
 import { fmtClock, fmtDur, nowMinutes } from './lib/time';
 import { periodRange } from './lib/aggregate';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
-import { GOALS, GOAL_PILLARS, type Goal } from './goals';
+import { GOALS, GOAL_PILLARS, type Goal, type GoalPillar } from './goals';
 import { Login } from './components/Login';
 import { SetPassword } from './components/SetPassword';
 import {
@@ -663,8 +663,9 @@ export default function App() {
   const s = state;
   const isReport = s.tab === 'report';
   const isTasks = s.tab === 'tasks';
-  const isZiele = s.tab === 'ziele';
   const isAdmin = s.tab === 'admin';
+  // the pillar whose goals tab is active (null when a non-pillar tab is shown)
+  const activePillar = GOAL_PILLARS.find((p) => s.tab === 'pillar-' + p.id) ?? null;
   const today = new Date();
   const dateText = today.toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'long' });
   const clockText = fmtClock(vNow);
@@ -791,8 +792,9 @@ export default function App() {
             />
           )}
 
-          {isZiele && (
+          {activePillar && (
             <GoalsView
+              pillar={activePillar}
               state={s}
               countdown={countdownNode}
               runningId={run?.todoId ?? null}
@@ -1156,22 +1158,46 @@ function BottomNav({ tab, onSelect }: { tab: Tab; onSelect: (t: Tab) => void }) 
       <path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2" />
     </svg>
   );
-  const target = (
-    <svg width={19} height={19} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} style={{ display: 'block' }}>
-      <circle cx="12" cy="12" r="9" />
-      <circle cx="12" cy="12" r="5" />
-      <circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none" />
+  // one icon per pillar (shown without a text label, in the pillar colour)
+  const chart = (
+    <svg width={19} height={19} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" style={{ display: 'block' }}>
+      <path d="M3 21h18M7 21V10M12 21V4M17 21v-7" />
     </svg>
   );
-  const items: [Tab, string, React.ReactNode][] = [
-    ['tasks', 'Daily Tasks', checklist],
-    ['ziele', 'Ziele', target],
-    ['report', 'Reporting', '▥'],
-    ['admin', 'Admin', wrench],
+  const people = (
+    <svg width={19} height={19} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" style={{ display: 'block' }}>
+      <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+      <circle cx="9" cy="7" r="4" />
+      <path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" />
+    </svg>
+  );
+  const heart = (
+    <svg width={19} height={19} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" style={{ display: 'block' }}>
+      <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" />
+    </svg>
+  );
+  const gear = (
+    <svg width={19} height={19} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" style={{ display: 'block' }}>
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
+    </svg>
+  );
+  const pillarIcons: Record<string, React.ReactNode> = {
+    'financial-growth': chart,
+    'employee-centricity': people,
+    'client-centricity': heart,
+    'operational-excellence': gear,
+  };
+  // [tab, label ('' = icon only), icon, accent colour (null = default blue)]
+  const items: [Tab, string, React.ReactNode, string | null][] = [
+    ['tasks', 'Daily Tasks', checklist, null],
+    ...GOAL_PILLARS.map((p): [Tab, string, React.ReactNode, string | null] => [('pillar-' + p.id) as Tab, '', pillarIcons[p.id], p.color]),
+    ['report', 'Reporting', '▥', null],
+    ['admin', 'Admin', wrench, null],
   ];
   return (
     <nav style={{ flex: '0 0 auto', display: 'flex', background: C.lt1, borderTop: '1px solid #EAEDEF' }}>
-      {items.map(([k, label, icon]) => {
+      {items.map(([k, label, icon, color]) => {
         const on = tab === k;
         return (
           <button
@@ -1180,19 +1206,22 @@ function BottomNav({ tab, onSelect }: { tab: Tab; onSelect: (t: Tab) => void }) 
             onClick={() => onSelect(k)}
             style={{
               flex: 1,
+              minWidth: 0,
               position: 'relative',
               display: 'flex',
               flexDirection: 'column',
               alignItems: 'center',
+              justifyContent: 'center',
               gap: 3,
               padding: '11px 0 13px',
-              color: on ? C.accent1 : C.muted,
+              color: color ?? (on ? C.accent1 : C.muted),
+              opacity: color && !on ? 0.5 : 1,
               background: C.lt1,
             }}
           >
-            <span style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 3, background: on ? C.accent1 : 'transparent' }} />
+            <span style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 3, background: on ? (color ?? C.accent1) : 'transparent' }} />
             <span style={{ fontSize: 19, lineHeight: 1 }}>{icon}</span>
-            <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: '.04em' }}>{label}</span>
+            {label !== '' && <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: '.02em', whiteSpace: 'nowrap' }}>{label}</span>}
           </button>
         );
       })}
@@ -1672,7 +1701,9 @@ function DailyTasksView(props: {
 }
 
 /* ======================= ZIELE 2026 ======================= */
+/** The goals view of ONE pillar – each pillar is its own bottom-nav tab. */
 function GoalsView(props: {
+  pillar: GoalPillar;
   state: AppState;
   /** the focus-countdown panel, rendered above the goals while a task is running */
   countdown: React.ReactNode;
@@ -1685,7 +1716,7 @@ function GoalsView(props: {
   onComplete: (id: string) => void;
   onSetGoalPriority: (goalId: string, priority: Priority) => void;
 }) {
-  const { state: s, countdown, runningId, onAddInitiative, onEditInitiative, onAddTask, onEdit, onStart, onComplete, onSetGoalPriority } = props;
+  const { pillar, state: s, countdown, runningId, onAddInitiative, onEditInitiative, onAddTask, onEdit, onStart, onComplete, onSetGoalPriority } = props;
   // expanded goals (accordion); collapsed by default
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   // show only goals of this priority ('alle' = no filter)
@@ -1889,12 +1920,16 @@ function GoalsView(props: {
     );
   };
 
+  const goals = GOALS.filter((g) => g.pillarId === pillar.id && (prioFilter === 'alle' || goalPriority(g.id) === prioFilter))
+    .sort((a, b) => priorityRank(goalPriority(a.id)) - priorityRank(goalPriority(b.id)) || GOALS.indexOf(a) - GOALS.indexOf(b));
+
   return (
     <section style={{ padding: '18px 20px 36px' }}>
-      <div style={{ marginBottom: 16 }}>
-        <div style={{ fontSize: 11, letterSpacing: '.14em', textTransform: 'uppercase', color: C.greyFooter, fontWeight: 700 }}>Ziele 2026</div>
-        <div style={{ fontSize: 13, color: C.greyFooter, marginTop: 3 }}>Initiativen und Aufgaben je Ziel – Ziel antippen zum Auf-/Zuklappen.</div>
+      {/* pillar header as the location indicator (the nav shows icons only) */}
+      <div style={{ background: pillar.color, padding: '10px 12px' }}>
+        <div style={{ fontSize: 14, letterSpacing: '.1em', textTransform: 'uppercase', color: C.lt1, fontWeight: 700 }}>{pillar.name}</div>
       </div>
+      <div style={{ fontSize: 12, color: C.greyFooter, margin: '8px 0 16px' }}>Ziele 2026 – Ziel antippen zum Auf-/Zuklappen.</div>
 
       {countdown}
 
@@ -1912,21 +1947,12 @@ function GoalsView(props: {
         ))}
       </div>
 
-      {GOAL_PILLARS.map((pillar) => {
-        const goals = GOALS.filter((g) => g.pillarId === pillar.id && (prioFilter === 'alle' || goalPriority(g.id) === prioFilter))
-          .sort((a, b) => priorityRank(goalPriority(a.id)) - priorityRank(goalPriority(b.id)) || GOALS.indexOf(a) - GOALS.indexOf(b));
-        if (goals.length === 0) return null;
-        return (
-          <div key={pillar.id} style={{ marginBottom: 24 }}>
-            <div style={{ fontSize: 12, letterSpacing: '.1em', textTransform: 'uppercase', color: C.lt1, fontWeight: 700, background: pillar.color, padding: '7px 10px' }}>
-              {pillar.name}
-            </div>
-            {goals.map((g) => goalRow(g, pillar.color))}
-          </div>
-        );
-      })}
-      {prioFilter !== 'alle' && GOALS.every((g) => goalPriority(g.id) !== prioFilter) && (
-        <div style={{ fontSize: 13, color: C.muted, padding: '4px 0' }}>Keine Ziele mit Priorität {PRIORITY_LABELS[prioFilter]}.</div>
+      {goals.length === 0 ? (
+        <div style={{ fontSize: 13, color: C.muted, padding: '4px 0' }}>
+          {prioFilter === 'alle' ? 'Keine Ziele in dieser Säule.' : `Keine Ziele mit Priorität ${PRIORITY_LABELS[prioFilter]}.`}
+        </div>
+      ) : (
+        goals.map((g) => goalRow(g, pillar.color))
       )}
     </section>
   );
