@@ -35,6 +35,34 @@ function urgencyRank(u: number): number {
   const i = URGENCY_ORDER.indexOf(u);
   return i < 0 ? URGENCY_ORDER.length - 1 : i;
 }
+/** Whole days from `today` to `due` (both YYYY-MM-DD, local); negative = overdue. */
+function daysUntil(due: string, today: string): number {
+  const [y1, m1, d1] = today.split('-').map(Number);
+  const [y2, m2, d2] = due.split('-').map(Number);
+  return Math.round((Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / 86400000);
+}
+/** Urgency option derived from a due date: overdue → sofort, due today →
+ *  heute, tomorrow → morgen, in 2 days → 2 Tage, within a week → diese Woche,
+ *  otherwise später. */
+function urgencyForDue(due: string, today: string): number {
+  const d = daysUntil(due, today);
+  if (d < 0) return 0;
+  if (d === 0) return 2;
+  if (d === 1) return 6;
+  if (d === 2) return 3;
+  if (d <= 7) return 4;
+  return 5;
+}
+/** Small "fällig …" line under a task title; red when overdue. */
+function DueBadge({ due, today }: { due: string | null | undefined; today: string }) {
+  if (!due) return null;
+  const d = daysUntil(due, today);
+  const overdue = d < 0;
+  const text = overdue ? `überfällig seit ${fmtDayShort(due)}` : d === 0 ? 'fällig heute' : `fällig ${fmtDayShort(due)}`;
+  return (
+    <div style={{ fontSize: 11, fontWeight: 700, color: overdue ? C.critical : C.accent2, marginTop: 2 }}>📅 {text}</div>
+  );
+}
 const IMPORTANCE_LABELS = ['very high', 'high', 'medium', 'low', 'very low'];
 const CATEGORY_LABELS: Record<TodoCategory, string> = {
   projekt: 'Projekt',
@@ -122,7 +150,7 @@ function dataSignature(projects: Project[], segments: Segment[], todos: Todo[], 
   return JSON.stringify({
     p: projects.map((p) => [p.id, p.code ?? '', p.name, p.color, p.category, p.sort, p.archived ?? false]),
     s: segments.map((s) => [s.id, s.pid, s.start, s.end, s.activity, s.plannedEnd ?? null, s.checklist ?? [], s.todoId ?? null]),
-    t: todos.map((t) => [t.id, t.title, t.category, t.projectId, t.plannedMin, t.actualMin ?? null, t.completedAt ?? null, t.urgency, t.importance, t.drawing, t.photo ?? null, t.zug, t.archived, t.checklist ?? [], t.log ?? [], t.initiativeId ?? null, t.todayDay ?? null, t.todaySort ?? null]),
+    t: todos.map((t) => [t.id, t.title, t.category, t.projectId, t.plannedMin, t.actualMin ?? null, t.completedAt ?? null, t.urgency, t.importance, t.drawing, t.photo ?? null, t.zug, t.archived, t.checklist ?? [], t.log ?? [], t.initiativeId ?? null, t.todayDay ?? null, t.todaySort ?? null, t.dueDate ?? null, t.dueAddedOn ?? null]),
     i: initiatives.map((i) => [i.id, i.goalId, i.name, i.description, i.priority, i.sort, i.archived ?? false]),
     g: goalPrefs.map((g) => [g.goalId, g.priority]).sort((a, b) => (a[0] < b[0] ? -1 : 1)),
   });
@@ -464,6 +492,32 @@ export default function App() {
       return changed ? { ...prev, todos } : prev;
     });
   }, [dataLoaded]);
+
+  // Tasks with a due date: derive the urgency from the date and put tasks that
+  // are due today or overdue on the Heute list – once per day, so removing one
+  // from Heute by hand sticks until the next day. Re-runs when the day changes.
+  const todayStr = localISODate();
+  useEffect(() => {
+    if (!dataLoaded) return;
+    setStateRaw((prev) => {
+      let changed = false;
+      const day = todayStr;
+      const sorts = prev.todos.filter((x) => x.todayDay === day && !x.archived).map((x) => x.todaySort ?? 0);
+      let nextSort = sorts.length ? Math.max(...sorts) + 1 : 0;
+      const todos = prev.todos.map((t) => {
+        if (t.archived || !t.dueDate) return t;
+        let n = t;
+        const u = urgencyForDue(t.dueDate, day);
+        if (u !== t.urgency) n = { ...n, urgency: u };
+        if (daysUntil(t.dueDate, day) <= 0 && t.dueAddedOn !== day) {
+          n = t.todayDay === day ? { ...n, dueAddedOn: day } : { ...n, todayDay: day, todaySort: nextSort++, dueAddedOn: day };
+        }
+        if (n !== t) changed = true;
+        return n;
+      });
+      return changed ? { ...prev, todos } : prev;
+    });
+  }, [dataLoaded, todayStr, state.todos]);
 
   // ---------- actions ----------
   /** Add a new (empty-named) project to a category section, ready to be typed in. */
@@ -1253,6 +1307,7 @@ function TaskTable(props: {
                 ) : null;
               })()}
               {t.title}
+              <DueBadge due={t.dueDate} today={today} />
               {t.photo && (
                 <span title="Foto vorhanden" aria-label="Foto vorhanden" style={{ marginLeft: 5, fontSize: 11 }}>📷</span>
               )}
@@ -1452,6 +1507,7 @@ function MatrixView(props: {
                   <div style={{ flex: '1 1 auto', minWidth: 0, fontSize: 14, fontWeight: 700, color: C.dk1, lineHeight: 1.3 }}>
                     <div style={{ fontSize: 10, fontWeight: 500, color: C.muted, marginBottom: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{info.join(' · ')}</div>
                     {t.title || <span style={{ color: C.muted, fontWeight: 500 }}>(ohne Titel)</span>}
+                    <DueBadge due={t.dueDate} today={today} />
                   </div>
                   <div style={{ flex: '0 0 auto', fontSize: 12, color: '#5E7184', fontVariantNumeric: 'tabular-nums' }}>{fmtDur(t.plannedMin)}</div>
                   <TaskTodayButton on={t.todayDay === today} onToggle={() => onToggleToday(t.id)} />
@@ -1578,6 +1634,7 @@ function TodayView(props: {
         <div style={{ flex: '1 1 auto', minWidth: 0, fontSize: 14, fontWeight: 700, color: C.dk1, lineHeight: 1.3 }}>
           <div style={{ fontSize: 10, fontWeight: 500, color: C.muted, marginBottom: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{info.join(' · ')}</div>
           {t.title || <span style={{ color: C.muted, fontWeight: 500 }}>(ohne Titel)</span>}
+          <DueBadge due={t.dueDate} today={today} />
           {t.photo && <span title="Foto vorhanden" style={{ marginLeft: 5, fontSize: 11 }}>📷</span>}
         </div>
         <div style={{ flex: '0 0 auto', fontSize: 12, color: '#5E7184', fontVariantNumeric: 'tabular-nums' }}>{fmtDur(t.plannedMin)}</div>
@@ -1881,6 +1938,8 @@ function TodoSheet(props: {
   const [plannedMin, setPlannedMin] = useState(initial?.plannedMin ?? 30);
   const [urgency, setUrgency] = useState(initial?.urgency ?? 2);
   const [importance, setImportance] = useState(initial?.importance ?? 2);
+  const [dueDate, setDueDate] = useState<string>(initial?.dueDate ?? '');
+  const today = localISODate();
   const [zug, setZug] = useState<boolean>(initial?.zug ?? false);
   const [photo, setPhoto] = useState<string | null>(initial?.photo ?? null);
   const [photoBusy, setPhotoBusy] = useState(false);
@@ -1936,7 +1995,8 @@ function TodoSheet(props: {
       category: effectiveCategory,
       projectId,
       plannedMin,
-      urgency,
+      // with a due date the urgency follows from it (kept current daily in App)
+      urgency: dueDate ? urgencyForDue(dueDate, today) : urgency,
       importance,
       drawing: initial?.drawing ?? null,
       photo,
@@ -1949,6 +2009,9 @@ function TodoSheet(props: {
       initiativeId: initial?.initiativeId ?? null,
       todayDay: initial?.todayDay ?? null,
       todaySort: initial?.todaySort ?? null,
+      dueDate: dueDate || null,
+      // a changed due date may be auto-added to Heute again
+      dueAddedOn: dueDate && dueDate === (initial?.dueDate ?? '') ? initial?.dueAddedOn ?? null : null,
     };
   }
   function save() {
@@ -2059,12 +2122,30 @@ function TodoSheet(props: {
             ))}
           </div>
 
+          {label('Fällig am (optional)')}
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+            <input
+              type="date"
+              value={dueDate}
+              onChange={(e) => setDueDate(e.target.value)}
+              aria-label="Fällig am"
+              style={{ flex: '1 1 auto', minWidth: 0, border: '1px solid #D5DBDF', padding: '9px 10px', fontSize: 16, color: C.dk1, background: C.lt2, outline: 'none', fontFamily: 'inherit', userSelect: 'text', WebkitUserSelect: 'text' }}
+            />
+            {dueDate && (
+              <button type="button" onClick={() => setDueDate('')} style={{ flex: '0 0 auto', padding: '9px 12px', background: 'transparent', color: C.critical, fontSize: 12, fontWeight: 700 }}>
+                Entfernen
+              </button>
+            )}
+          </div>
+          {dueDate && <DueBadge due={dueDate} today={today} />}
+
           {label('Fristigkeit')}
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, opacity: dueDate ? 0.55 : 1, pointerEvents: dueDate ? 'none' : undefined }}>
             {URGENCY_ORDER.map((v) => (
-              <TaskPill key={v} text={URGENCY_LABELS[v]} on={urgency === v} onClick={() => setUrgency(v)} />
+              <TaskPill key={v} text={URGENCY_LABELS[v]} on={(dueDate ? urgencyForDue(dueDate, today) : urgency) === v} onClick={() => setUrgency(v)} />
             ))}
           </div>
+          {dueDate && <div style={{ fontSize: 11, color: C.muted, marginTop: 6 }}>Wird aus dem Fälligkeitsdatum berechnet und täglich angepasst.</div>}
 
           {label('Wichtigkeit')}
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
