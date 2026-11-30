@@ -2259,6 +2259,8 @@ interface ImportRow {
   projectId: string | null;
   /** the AI's project name matched none of the user's projects → show a picker */
   unmatched: boolean;
+  /** the Fälligkeit/Fristigkeit/Wichtigkeit editor of this row is open */
+  editing: boolean;
 }
 
 /** Import tasks that an external AI extracted from a transcript: copy the
@@ -2298,7 +2300,7 @@ function ImportSheet(props: {
         res.tasks.map((c) => {
           const match = active.find((p) => p.name.trim().toLowerCase() === c.projectName.toLowerCase());
           const duplicate = openTitles.has(c.title.toLowerCase());
-          return { c, take: !duplicate, duplicate, projectId: match?.id ?? null, unmatched: !match };
+          return { c, take: !duplicate, duplicate, projectId: match?.id ?? null, unmatched: !match, editing: false };
         }),
       );
       setSource(res.source);
@@ -2402,8 +2404,12 @@ function ImportSheet(props: {
                 const c = r.c;
                 const set = (patch: Partial<ImportRow>) => setRows(rows.map((x, k) => (k === i ? { ...x, ...patch } : x)));
                 const proj = r.projectId ? projects.find((p) => p.id === r.projectId)?.name : null;
-                const due = c.dueDate ? `📅 ${fmtDayShort(c.dueDate)}` : c.urgency !== null ? URGENCY_LABELS[c.urgency] : null;
-                const tags = [proj, due, c.importance !== null ? IMPORTANCE_LABELS[c.importance] : null, c.plannedMin ? `${c.plannedMin} min` : null, c.customer ? `Kunde: ${c.customer}` : null, c.activities.length ? `${c.activities.length} Aktivitäten` : null].filter((x): x is string => !!x);
+                const setC = (patch: Partial<ImportCandidate>) => set({ c: { ...c, ...patch } });
+                // values the task will get (app defaults where the AI gave none)
+                const effUrgency = c.dueDate ? urgencyForDue(c.dueDate, today) : c.urgency ?? 4;
+                const effImportance = c.importance ?? 2;
+                const due = c.dueDate ? `📅 ${fmtDayShort(c.dueDate)} · ${URGENCY_LABELS[effUrgency]}` : URGENCY_LABELS[effUrgency];
+                const tags = [proj, due, IMPORTANCE_LABELS[effImportance], c.plannedMin ? `${c.plannedMin} min` : null, c.customer ? `Kunde: ${c.customer}` : null, c.activities.length ? `${c.activities.length} Aktivitäten` : null].filter((x): x is string => !!x);
                 return (
                   <div key={i} style={{ border: '1px solid ' + (r.take ? '#D5DBDF' : '#EAEDEF'), background: r.take ? C.lt1 : C.lt2, padding: '9px 10px', marginBottom: 8 }}>
                     <div style={{ fontSize: 14, fontWeight: 700, color: r.take ? C.dk1 : C.muted, textDecoration: r.take ? 'none' : 'line-through', overflowWrap: 'anywhere' }}>{c.title}</div>
@@ -2418,6 +2424,44 @@ function ImportSheet(props: {
                           {!r.projectId && <span style={warn}>{c.projectName ? `Projekt „${c.projectName}“ unbekannt` : 'Projekt fehlt'}</span>}
                         </div>
                         {c.note && <div style={{ fontSize: 12, color: '#5E7184', marginTop: 5, overflowWrap: 'anywhere' }}>{c.note}</div>}
+                        <button
+                          type="button"
+                          onClick={() => set({ editing: !r.editing })}
+                          aria-expanded={r.editing}
+                          style={{ marginTop: 6, padding: '4px 0', background: 'transparent', color: C.accent2, fontSize: 12, fontWeight: 700 }}
+                        >
+                          {r.editing ? '▴ Anpassen schließen' : '✎ Frist & Wichtigkeit anpassen'}
+                        </button>
+                        {r.editing && (
+                          <div style={{ borderTop: '1px solid #EAEDEF', marginTop: 4, paddingTop: 2 }}>
+                            <div style={{ fontSize: 10, letterSpacing: '.12em', textTransform: 'uppercase', color: C.greyFooter, fontWeight: 700, margin: '8px 0 5px' }}>Fällig am</div>
+                            <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                              <input
+                                type="date"
+                                value={c.dueDate ?? ''}
+                                onChange={(e) => setC({ dueDate: e.target.value || null })}
+                                aria-label={`Fällig am für ${c.title}`}
+                                style={{ flex: '1 1 auto', minWidth: 0, border: '1px solid #D5DBDF', padding: '7px 8px', fontSize: 16, color: C.dk1, background: C.lt2, fontFamily: 'inherit' }}
+                              />
+                              {c.dueDate && (
+                                <button type="button" onClick={() => setC({ dueDate: null })} style={{ flex: '0 0 auto', padding: '7px 8px', background: 'transparent', color: C.critical, fontSize: 12, fontWeight: 700 }}>Entfernen</button>
+                              )}
+                            </div>
+                            <div style={{ fontSize: 10, letterSpacing: '.12em', textTransform: 'uppercase', color: C.greyFooter, fontWeight: 700, margin: '10px 0 5px' }}>Fristigkeit</div>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, opacity: c.dueDate ? 0.55 : 1, pointerEvents: c.dueDate ? 'none' : undefined }}>
+                              {URGENCY_ORDER.map((v) => (
+                                <TaskPill key={v} text={URGENCY_LABELS[v]} on={effUrgency === v} onClick={() => setC({ urgency: v })} />
+                              ))}
+                            </div>
+                            {c.dueDate && <div style={{ fontSize: 11, color: C.muted, marginTop: 4 }}>Wird aus dem Fälligkeitsdatum berechnet.</div>}
+                            <div style={{ fontSize: 10, letterSpacing: '.12em', textTransform: 'uppercase', color: C.greyFooter, fontWeight: 700, margin: '10px 0 5px' }}>Wichtigkeit</div>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                              {IMPORTANCE_LABELS.map((w, k) => (
+                                <TaskPill key={w} text={w} on={effImportance === k} onClick={() => setC({ importance: k })} />
+                              ))}
+                            </div>
+                          </div>
+                        )}
                         {r.unmatched && (
                           <select
                             value={r.projectId ?? ''}
