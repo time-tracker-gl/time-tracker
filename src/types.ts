@@ -47,16 +47,8 @@ export interface DaySegment extends Segment {
   day: string;
 }
 
-/** Bottom-nav entries; each of the four 2026 pillars is its own tab
- *  ('pillar-<id>', ids from src/goals.ts). */
-export type Tab =
-  | 'report'
-  | 'tasks'
-  | 'admin'
-  | 'pillar-financial-growth'
-  | 'pillar-employee-centricity'
-  | 'pillar-client-centricity'
-  | 'pillar-operational-excellence';
+/** Bottom-nav entries. */
+export type Tab = 'heute' | 'tasks' | 'report' | 'admin';
 
 /** Priority of a 2026 goal or initiative; drives sorting and filtering in the
  *  goals tab. */
@@ -124,6 +116,11 @@ export interface Todo {
   /** Ziele 2026: id of the Initiative this task belongs to (the goal follows
    *  from the initiative); null = not assigned. */
   initiativeId?: string | null;
+  /** day (YYYY-MM-DD) the task was put on the "Heute" list; a past day counts
+   *  as not marked, so the list empties itself at midnight. */
+  todayDay?: string | null;
+  /** manual position within the Heute list (ascending) */
+  todaySort?: number | null;
 }
 export type TileLayout = 'grid' | 'sized' | 'list';
 export type ReportPeriod = 'heute' | 'woche' | 'monat' | 'jahr' | 'zeitraum';

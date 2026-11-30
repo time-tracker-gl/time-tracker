@@ -81,6 +81,8 @@ create table if not exists public.todos (
   checklist   jsonb not null default '[]'::jsonb,       -- sub-activities (legacy; no longer captured)
   log         jsonb not null default '[]'::jsonb,       -- logged actions [{at, text}], newest first
   initiative_id text,                                    -- Initiative this task belongs to (Ziele 2026); null = not assigned
+  today_day   text,                                    -- day (YYYY-MM-DD) the task is on the "Heute" list
+  today_sort  integer,                                 -- position within the "Heute" list
   created_at  timestamptz not null default now()
 );
 
@@ -94,6 +96,8 @@ alter table public.todos add column if not exists completed_at text;
 alter table public.todos add column if not exists photo text;
 alter table public.todos add column if not exists log jsonb not null default '[]'::jsonb;
 alter table public.todos add column if not exists initiative_id text;
+alter table public.todos add column if not exists today_day text;
+alter table public.todos add column if not exists today_sort integer;
 
 create index if not exists todos_user_idx on public.todos (user_id, created_at);
 
