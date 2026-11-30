@@ -121,6 +121,12 @@ export interface Todo {
   todayDay?: string | null;
   /** manual position within the Heute list (ascending) */
   todaySort?: number | null;
+  /** optional due date (YYYY-MM-DD); when set, the urgency is derived from it
+   *  every day (see urgencyForDue in App.tsx) */
+  dueDate?: string | null;
+  /** day the task was last put on the Heute list automatically because it was
+   *  due – so a manual removal on that day sticks */
+  dueAddedOn?: string | null;
 }
 export type TileLayout = 'grid' | 'sized' | 'list';
 export type ReportPeriod = 'heute' | 'woche' | 'monat' | 'jahr' | 'zeitraum';

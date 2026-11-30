@@ -83,6 +83,8 @@ create table if not exists public.todos (
   initiative_id text,                                    -- Initiative this task belongs to (Ziele 2026); null = not assigned
   today_day   text,                                    -- day (YYYY-MM-DD) the task is on the "Heute" list
   today_sort  integer,                                 -- position within the "Heute" list
+  due_date    text,                                    -- optional due date (YYYY-MM-DD); drives the urgency
+  due_added   text,                                    -- day the task was last auto-added to "Heute" for being due
   created_at  timestamptz not null default now()
 );
 
@@ -98,6 +100,8 @@ alter table public.todos add column if not exists log jsonb not null default '[]
 alter table public.todos add column if not exists initiative_id text;
 alter table public.todos add column if not exists today_day text;
 alter table public.todos add column if not exists today_sort integer;
+alter table public.todos add column if not exists due_date text;
+alter table public.todos add column if not exists due_added text;
 
 create index if not exists todos_user_idx on public.todos (user_id, created_at);
 
