@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState, type ChangeEvent, type CSSProperties } from 'react';
-import type { Gap, GoalPref, Initiative, Priority, Project, ReportPeriod, Segment, Tab, TileLayout, Todo, TodoCategory, TodoLogEntry } from './types';
+import type { ChecklistItem, Gap, GoalPref, Initiative, Priority, Project, ReportPeriod, Segment, Tab, TileLayout, Todo, TodoCategory, TodoLogEntry } from './types';
 import { C, PALETTE } from './theme';
 import { fmtClock, fmtDur, nowMinutes } from './lib/time';
 import { periodRange } from './lib/aggregate';
@@ -150,7 +150,7 @@ function dataSignature(projects: Project[], segments: Segment[], todos: Todo[], 
   return JSON.stringify({
     p: projects.map((p) => [p.id, p.code ?? '', p.name, p.color, p.category, p.sort, p.archived ?? false]),
     s: segments.map((s) => [s.id, s.pid, s.start, s.end, s.activity, s.plannedEnd ?? null, s.checklist ?? [], s.todoId ?? null]),
-    t: todos.map((t) => [t.id, t.title, t.category, t.projectId, t.plannedMin, t.actualMin ?? null, t.completedAt ?? null, t.urgency, t.importance, t.drawing, t.photo ?? null, t.zug, t.archived, t.checklist ?? [], t.log ?? [], t.initiativeId ?? null, t.todayDay ?? null, t.todaySort ?? null, t.dueDate ?? null, t.dueAddedOn ?? null]),
+    t: todos.map((t) => [t.id, t.title, t.category, t.projectId, t.plannedMin, t.actualMin ?? null, t.completedAt ?? null, t.urgency, t.importance, t.drawing, t.photo ?? null, t.zug, t.archived, t.checklist ?? [], t.log ?? [], t.initiativeId ?? null, t.todayDay ?? null, t.todaySort ?? null, t.dueDate ?? null, t.dueAddedOn ?? null, t.goal ?? '', t.deliverable ?? '', t.customer ?? '', t.focusedAt ?? null]),
     i: initiatives.map((i) => [i.id, i.goalId, i.name, i.description, i.priority, i.sort, i.archived ?? false]),
     g: goalPrefs.map((g) => [g.goalId, g.priority]).sort((a, b) => (a[0] < b[0] ? -1 : 1)),
   });
@@ -599,12 +599,46 @@ export default function App() {
   }
   /** "Erledigt" from the ToDo list (without timing): move the task to the archive. */
   function archiveTodo(id: string) {
-    setState((s) => ({ todos: s.todos.map((t) => (t.id === id ? { ...t, archived: true, completedAt: localISODate(), todayDay: null, todaySort: null } : t)) }));
+    setState((s) => ({ todos: s.todos.map((t) => (t.id === id ? { ...t, archived: true, completedAt: localISODate(), todayDay: null, todaySort: null, focusedAt: null } : t)) }));
   }
 
   // ---------- heute ----------
   /** Mark / unmark a task for today; newly marked tasks go to the end of the
    *  Heute list. Markers of past days count as unmarked (list empties at midnight). */
+  // ---------- fokus ----------
+  /** The open task currently in focus (latest focusedAt wins, should be one). */
+  const focusTodo =
+    state.todos
+      .filter((t) => !t.archived && t.focusedAt)
+      .sort((a, b) => ((a.focusedAt ?? '') < (b.focusedAt ?? '') ? 1 : -1))[0] ?? null;
+  /** Put a task in focus (only one at a time) and open the Fokus tab; asks
+   *  first when another task is in focus. */
+  function requestFocus(id: string) {
+    const doIt = () => {
+      const at = new Date().toISOString();
+      setState((s) => ({
+        tab: 'fokus',
+        todos: s.todos.map((t) => (t.id === id ? { ...t, focusedAt: at } : t.focusedAt ? { ...t, focusedAt: null } : t)),
+      }));
+    };
+    if (focusTodo && focusTodo.id !== id) {
+      const t = state.todos.find((x) => x.id === id);
+      setConfirm({
+        message: `„${focusTodo.title}“ ist gerade im Fokus. Pausieren und stattdessen „${t?.title ?? ''}“ fokussieren?`,
+        confirmLabel: 'Fokussieren',
+        onConfirm: doIt,
+      });
+    } else doIt();
+  }
+  /** "Pausieren": take the task out of focus (its focus fields stay). */
+  function pauseFocus(id: string) {
+    setState((s) => ({ todos: s.todos.map((t) => (t.id === id ? { ...t, focusedAt: null } : t)) }));
+  }
+  /** Change fields of a task in place (used by the Fokus view, saved automatically). */
+  function patchTodo(id: string, patch: Partial<Todo>) {
+    setState((s) => ({ todos: s.todos.map((t) => (t.id === id ? { ...t, ...patch } : t)) }));
+  }
+
   function toggleToday(id: string) {
     const day = localISODate();
     setState((s) => {
@@ -634,6 +668,7 @@ export default function App() {
   const isTasks = s.tab === 'tasks';
   const isHeute = s.tab === 'heute';
   const isMatrix = s.tab === 'matrix';
+  const isFokus = s.tab === 'fokus';
   const isAdmin = s.tab === 'admin';
   const today = new Date();
   const dateText = today.toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'long' });
@@ -735,6 +770,21 @@ export default function App() {
               onToggleToday={toggleToday}
               onReorder={reorderToday}
               onComplete={requestComplete}
+              focusId={focusTodo?.id ?? null}
+              onFocus={requestFocus}
+            />
+          )}
+
+          {isFokus && (
+            <FokusView
+              state={s}
+              todo={focusTodo}
+              onPatch={patchTodo}
+              onAddLog={addTodoLog}
+              onPause={pauseFocus}
+              onComplete={requestComplete}
+              onEdit={(t) => setTodoSheet(t)}
+              onFocus={requestFocus}
             />
           )}
 
@@ -771,7 +821,7 @@ export default function App() {
         </main>
 
         {/* Bottom nav */}
-        <BottomNav tab={s.tab} onSelect={(t) => setState({ tab: t })} />
+        <BottomNav tab={s.tab} onSelect={(t) => setState({ tab: t })} focusActive={!!focusTodo} />
 
         {/* Daily-Task editor */}
         {todoSheet && (
@@ -783,6 +833,11 @@ export default function App() {
             onDelete={todoSheet === 'new' ? undefined : () => deleteTodo(todoSheet.id)}
             onAddLog={addTodoLog}
             onDeleteLog={deleteTodoLog}
+            onFocus={(t) => {
+              saveTodo(t);
+              requestFocus(t.id);
+            }}
+            isFocused={todoSheet !== 'new' && focusTodo?.id === todoSheet.id}
             onClose={() => setTodoSheet(null)}
           />
         )}
@@ -1079,7 +1134,7 @@ function LoadingScreen({ text }: { text: string }) {
 }
 
 /* ======================= BOTTOM NAV ======================= */
-function BottomNav({ tab, onSelect }: { tab: Tab; onSelect: (t: Tab) => void }) {
+function BottomNav({ tab, onSelect, focusActive }: { tab: Tab; onSelect: (t: Tab) => void; focusActive: boolean }) {
   const wrench = (
     <svg width={19} height={19} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" style={{ display: 'block' }}>
       <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
@@ -1103,6 +1158,7 @@ function BottomNav({ tab, onSelect }: { tab: Tab; onSelect: (t: Tab) => void }) 
     ['tasks', 'Tasks', checklist, null],
     ['matrix', 'Matrix', gridIcon, null],
     ['heute', 'Heute', SunIcon({ size: 19 }), null],
+    ['fokus', 'Fokus', FocusIcon({ size: 19 }), null],
     ['report', 'Reporting', '▥', null],
     ['admin', 'Admin', wrench, null],
   ];
@@ -1132,6 +1188,9 @@ function BottomNav({ tab, onSelect }: { tab: Tab; onSelect: (t: Tab) => void }) 
           >
             <span style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 3, background: on ? (color ?? C.accent1) : 'transparent' }} />
             <span style={{ fontSize: 19, lineHeight: 1 }}>{icon}</span>
+            {k === 'fokus' && focusActive && (
+              <span aria-label="Aufgabe im Fokus" style={{ position: 'absolute', top: 7, left: 'calc(50% + 6px)', width: 8, height: 8, borderRadius: '50%', background: FOCUS_COLOR }} />
+            )}
             {label !== '' && <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: '.02em', whiteSpace: 'nowrap' }}>{label}</span>}
           </button>
         );
@@ -1533,6 +1592,221 @@ function MatrixView(props: {
   );
 }
 
+/* ======================= FOKUS ======================= */
+const FOCUS_COLOR = '#6A3BB5';
+
+/** Target icon for the Fokus tab and the focus buttons. */
+function FocusIcon({ size }: { size: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} aria-hidden="true" style={{ display: 'block' }}>
+      <circle cx="12" cy="12" r="9" />
+      <circle cx="12" cy="12" r="4.5" />
+      <circle cx="12" cy="12" r="1" fill="currentColor" />
+    </svg>
+  );
+}
+
+/** Button that puts a task in focus (filled when it is the focus task). */
+function TaskFocusButton({ on, onFocus }: { on: boolean; onFocus: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        if (!on) onFocus();
+      }}
+      title={on ? 'Im Fokus' : 'In den Fokus nehmen'}
+      aria-pressed={on}
+      style={{ flex: '0 0 auto', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 30, height: 30, padding: 0, border: '1px solid ' + FOCUS_COLOR, background: on ? FOCUS_COLOR : C.lt1, color: on ? C.lt1 : FOCUS_COLOR, cursor: on ? 'default' : 'pointer' }}
+    >
+      <FocusIcon size={16} />
+    </button>
+  );
+}
+
+/** Done activities sink to the bottom, open ones keep their order. */
+function sinkDone(cl: ChecklistItem[]): ChecklistItem[] {
+  return [...cl.filter((c) => !c.done), ...cl.filter((c) => c.done)];
+}
+
+/** The single task the user is actively working on, with the extra working
+ *  fields (Ziel, Ergebnisobjekt, Kunde, Aktivitäten) and the log. Every change
+ *  is saved right away. */
+function FokusView(props: {
+  state: AppState;
+  todo: Todo | null;
+  onPatch: (id: string, patch: Partial<Todo>) => void;
+  onAddLog: (id: string, entry: TodoLogEntry) => void;
+  onPause: (id: string) => void;
+  onComplete: (id: string) => void;
+  onEdit: (t: Todo) => void;
+  onFocus: (id: string) => void;
+}) {
+  const { state: s, todo: t, onPatch, onAddLog, onPause, onComplete, onEdit, onFocus } = props;
+  const [newAct, setNewAct] = useState('');
+  const [newLog, setNewLog] = useState('');
+  const today = localISODate();
+
+  const label = (txt: string, hint?: string) => (
+    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8, fontSize: 11, letterSpacing: '.12em', textTransform: 'uppercase', color: C.greyFooter, fontWeight: 700, margin: '16px 0 6px' }}>
+      <span>{txt}</span>
+      {hint && <span style={{ letterSpacing: 0, textTransform: 'none', fontWeight: 500, color: C.muted }}>{hint}</span>}
+    </div>
+  );
+  const field: CSSProperties = { width: '100%', border: '1px solid #D5DBDF', background: C.lt2, padding: '9px 10px', fontSize: 16, color: C.dk1, outline: 'none', fontFamily: 'inherit' };
+  const header = (
+    <div style={{ marginBottom: 14 }}>
+      <div style={{ fontSize: 11, letterSpacing: '.14em', textTransform: 'uppercase', color: C.greyFooter, fontWeight: 700 }}>Fokus</div>
+      <div style={{ fontSize: 13, color: C.greyFooter, marginTop: 3 }}>Eine Aufgabe, an der du gerade arbeitest</div>
+    </div>
+  );
+
+  if (!t) {
+    const suggestions = s.todos
+      .filter((x) => !x.archived && x.todayDay === today)
+      .sort((a, b) => (a.todaySort ?? 0) - (b.todaySort ?? 0))
+      .slice(0, 3);
+    return (
+      <section style={{ padding: '18px 20px 36px' }}>
+        {header}
+        <div style={{ border: '2px dashed #D5DBDF', padding: '22px 16px', textAlign: 'center', color: C.greyFooter, fontSize: 14, lineHeight: 1.45 }}>
+          <div style={{ display: 'flex', justifyContent: 'center', color: FOCUS_COLOR, marginBottom: 6 }}><FocusIcon size={30} /></div>
+          Gerade ist keine Aufgabe im Fokus.
+          <br />
+          {suggestions.length ? 'Wähle die nächste aus deiner Heute-Liste:' : 'Tippe in „Heute“ oder im Aufgaben-Dialog auf ◎.'}
+        </div>
+        {suggestions.length > 0 && (
+          <div style={{ marginTop: 12 }}>
+            {suggestions.map((x, i) => {
+              const pname = x.projectId ? s.projects.find((p) => p.id === x.projectId)?.name : null;
+              return (
+                <div key={x.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '9px 0', borderBottom: '1px solid #EAEDEF' }}>
+                  <div style={{ flex: '0 0 auto', width: 22, fontSize: 13, fontWeight: 700, color: C.accent1 }}>{i + 1}.</div>
+                  <div style={{ flex: '1 1 auto', minWidth: 0, fontSize: 14, fontWeight: 700, color: C.dk1 }}>
+                    <div style={{ fontSize: 10, fontWeight: 500, color: C.muted }}>{[CATEGORY_LABELS[safeCategory(x.category)], ...(pname ? [pname] : [])].join(' · ')}</div>
+                    {x.title || '(ohne Titel)'}
+                  </div>
+                  <TaskFocusButton on={false} onFocus={() => onFocus(x.id)} />
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    );
+  }
+
+  const pname = t.projectId ? s.projects.find((p) => p.id === t.projectId)?.name : null;
+  const acts = t.checklist ?? [];
+  const done = acts.filter((a) => a.done).length;
+  const customers = Array.from(new Set(s.todos.map((x) => (x.customer ?? '').trim()).filter((c) => c !== ''))).sort((a, b) => a.localeCompare(b, 'de'));
+  const setActs = (next: ChecklistItem[]) => onPatch(t.id, { checklist: sinkDone(next) });
+  const dueDays = t.dueDate ? daysUntil(t.dueDate, today) : null;
+
+  function addAct() {
+    const text = newAct.trim();
+    if (!text) return;
+    setActs([...acts, { text, done: false }]);
+    setNewAct('');
+  }
+  function addLog() {
+    const text = newLog.trim();
+    if (!text || !t) return;
+    onAddLog(t.id, { at: new Date().toISOString(), text });
+    setNewLog('');
+  }
+  const chip: CSSProperties = { fontSize: 11, padding: '3px 7px', background: 'rgba(255,255,255,.18)', fontWeight: 700 };
+
+  return (
+    <section style={{ padding: '0 20px 36px' }}>
+      <div style={{ background: FOCUS_COLOR, color: C.lt1, padding: '14px 20px', margin: '0 -20px 4px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 10, letterSpacing: '.12em', textTransform: 'uppercase', opacity: 0.85 }}>
+          <FocusIcon size={12} /> Im Fokus
+        </div>
+        <div style={{ fontSize: 19, fontWeight: 700, margin: '4px 0 6px', lineHeight: 1.25 }}>{t.title || '(ohne Titel)'}</div>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+          <span style={chip}>{[CATEGORY_LABELS[safeCategory(t.category)], ...(pname ? [pname] : [])].join(' · ')}</span>
+          <span style={chip}>{fmtDur(t.plannedMin)}</span>
+          <span style={chip}>{URGENCY_LABELS[URGENCY_ORDER[urgencyRank(t.urgency)]]} / {IMPORTANCE_LABELS[t.importance] ?? ''}</span>
+          {t.dueDate && dueDays !== null && (
+            <span style={dueDays < 0 ? { ...chip, background: C.lt1, color: C.critical } : chip}>
+              📅 {dueDays < 0 ? `überfällig seit ${fmtDayShort(t.dueDate)}` : dueDays === 0 ? 'fällig heute' : `fällig ${fmtDayShort(t.dueDate)}`}
+            </span>
+          )}
+        </div>
+        <div style={{ height: 6, background: 'rgba(255,255,255,.25)', marginTop: 10 }}>
+          <div style={{ height: '100%', width: `${acts.length ? (done / acts.length) * 100 : 0}%`, background: C.lt1 }} />
+        </div>
+        <div style={{ fontSize: 11, marginTop: 4, opacity: 0.85 }}>{acts.length ? `${done} von ${acts.length} Aktivitäten erledigt` : 'Noch keine Aktivitäten'}</div>
+      </div>
+
+      {label('Ziel', 'Was soll erreicht werden?')}
+      <textarea
+        value={t.goal ?? ''}
+        onChange={(e) => onPatch(t.id, { goal: e.target.value })}
+        placeholder="z. B. freigabefähiges Angebot …"
+        style={{ ...field, height: 58, resize: 'none', lineHeight: 1.35 }}
+      />
+
+      {label('Ergebnisobjekt', 'Was liegt am Ende vor?')}
+      <input type="text" value={t.deliverable ?? ''} onChange={(e) => onPatch(t.id, { deliverable: e.target.value })} placeholder="z. B. Angebot als PDF" style={field} />
+
+      {label('Kunde')}
+      <input type="text" list="tk-customers" value={t.customer ?? ''} onChange={(e) => onPatch(t.id, { customer: e.target.value })} placeholder="z. B. BMW AG – Einkauf" style={field} />
+      <datalist id="tk-customers">
+        {customers.map((c) => (
+          <option key={c} value={c} />
+        ))}
+      </datalist>
+
+      {label('Aktivitäten', acts.length ? `${done}/${acts.length}` : undefined)}
+      {acts.map((a, i) => (
+        // key by text (+ occurrence) so a row keeps its identity when done items sink down
+        <div key={a.text + '#' + acts.slice(0, i).filter((x) => x.text === a.text).length} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '7px 0', borderBottom: '1px solid #EAEDEF', fontSize: 14 }}>
+          <input
+            type="checkbox"
+            checked={a.done}
+            onChange={() => setActs(acts.map((x, k) => (k === i ? { ...x, done: !x.done } : x)))}
+            aria-label={a.text}
+            style={{ width: 20, height: 20, flex: '0 0 auto', accentColor: FOCUS_COLOR }}
+          />
+          <span style={{ flex: '1 1 auto', minWidth: 0, overflowWrap: 'anywhere', color: a.done ? C.muted : C.dk1, textDecoration: a.done ? 'line-through' : 'none' }}>{a.text}</span>
+          <button type="button" onClick={() => setActs(acts.filter((_, k) => k !== i))} title="Aktivität löschen" aria-label="Aktivität löschen" style={{ flex: '0 0 auto', width: 26, height: 26, background: 'transparent', color: C.critical, fontWeight: 700 }}>
+            ✕
+          </button>
+        </div>
+      ))}
+      <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
+        <input type="text" value={newAct} onChange={(e) => setNewAct(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') addAct(); }} placeholder="Nächster Schritt …" style={{ ...field, flex: '1 1 auto', minWidth: 0 }} />
+        <button type="button" onClick={addAct} disabled={newAct.trim() === ''} aria-label="Aktivität hinzufügen" style={{ flex: '0 0 auto', width: 44, background: newAct.trim() === '' ? '#C7CFD4' : C.accent1, color: C.lt1, fontSize: 18, fontWeight: 700 }}>+</button>
+      </div>
+
+      {label('Log', 'Was wurde gemacht?')}
+      <div style={{ display: 'flex', gap: 6 }}>
+        <input type="text" value={newLog} onChange={(e) => setNewLog(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') addLog(); }} placeholder="Kurz notieren …" style={{ ...field, flex: '1 1 auto', minWidth: 0 }} />
+        <button type="button" onClick={addLog} disabled={newLog.trim() === ''} style={{ flex: '0 0 auto', padding: '0 14px', background: newLog.trim() === '' ? '#C7CFD4' : C.accent1, color: C.lt1, fontSize: 12, fontWeight: 700 }}>OK</button>
+      </div>
+      {(t.log ?? []).length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, marginTop: 8 }}>
+          {(t.log ?? []).map((e, i) => (
+            <div key={i} style={{ display: 'flex', gap: 8, fontSize: 13, lineHeight: 1.4 }}>
+              <span style={{ flex: '0 0 auto', color: C.muted, fontSize: 11, fontVariantNumeric: 'tabular-nums' }}>{fmtLogTime(e.at)}</span>
+              <span style={{ flex: '1 1 auto', color: C.dk1, overflowWrap: 'anywhere' }}>{e.text}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      <div style={{ fontSize: 11, color: '#2E8B3D', fontWeight: 700, marginTop: 10 }}>✓ Änderungen werden automatisch gespeichert</div>
+
+      <div style={{ display: 'flex', gap: 8, marginTop: 18 }}>
+        <button type="button" onClick={() => onPause(t.id)} style={{ flex: 1, padding: '12px 6px', background: C.lt2, color: C.dk1, fontSize: 13, fontWeight: 700 }}>Pausieren</button>
+        <button type="button" onClick={() => onEdit(t)} style={{ flex: 1, padding: '12px 6px', background: C.lt2, color: C.accent1, fontSize: 13, fontWeight: 700 }}>Alle Details</button>
+        <button type="button" onClick={() => onComplete(t.id)} style={{ flex: 1, padding: '12px 6px', background: '#2E8B3D', color: C.lt1, fontSize: 13, fontWeight: 700 }}>✓ Erledigt</button>
+      </div>
+    </section>
+  );
+}
+
 /* ======================= HEUTE ======================= */
 /** The "Heute" list: tasks marked for today, in the user's own order. Rows are
  *  re-ordered by dragging the grip; while dragging only an insertion bar shows
@@ -1543,8 +1817,10 @@ function TodayView(props: {
   onToggleToday: (id: string) => void;
   onReorder: (ids: string[]) => void;
   onComplete: (id: string) => void;
+  focusId: string | null;
+  onFocus: (id: string) => void;
 }) {
-  const { state: s, onEdit, onToggleToday, onReorder, onComplete } = props;
+  const { state: s, onEdit, onToggleToday, onReorder, onComplete, focusId, onFocus } = props;
   const today = localISODate();
   const rows = s.todos
     .filter((t) => !t.archived && t.todayDay === today)
@@ -1649,6 +1925,7 @@ function TodayView(props: {
           {t.photo && <span title="Foto vorhanden" style={{ marginLeft: 5, fontSize: 11 }}>📷</span>}
         </div>
         <div style={{ flex: '0 0 auto', fontSize: 12, color: '#5E7184', fontVariantNumeric: 'tabular-nums' }}>{fmtDur(t.plannedMin)}</div>
+        <TaskFocusButton on={focusId === t.id} onFocus={() => onFocus(t.id)} />
         <TaskTodayButton on={true} onToggle={() => onToggleToday(t.id)} />
         <TaskDoneButton todo={t} onComplete={onComplete} />
       </>
@@ -1685,7 +1962,7 @@ function TodayView(props: {
             {showBar(rows.length) && bar}
           </div>
           <div style={{ fontSize: 11, color: C.muted, marginTop: 12, lineHeight: 1.4 }}>
-            Am Griff ⠿ ziehen zum Umsortieren · ☀ nimmt die Aufgabe aus „Heute“ heraus (sie bleibt in Tasks) · Zeile tippen zum Bearbeiten · Die Liste wird um Mitternacht geleert.
+            Am Griff ⠿ ziehen zum Umsortieren · ◎ = in den Fokus nehmen · ☀ nimmt die Aufgabe aus „Heute“ heraus (sie bleibt in Tasks) · Zeile tippen zum Bearbeiten · Die Liste wird um Mitternacht geleert.
           </div>
         </>
       )}
@@ -1941,9 +2218,13 @@ function TodoSheet(props: {
   onAddLog?: (todoId: string, entry: TodoLogEntry) => void;
   /** Persist a log-entry deletion immediately (already-saved tasks only). */
   onDeleteLog?: (todoId: string, entry: TodoLogEntry) => void;
+  /** save and put the task in focus (existing tasks only) */
+  onFocus?: (t: Todo) => void;
+  /** the task is already in focus */
+  isFocused?: boolean;
   onClose: () => void;
 }) {
-  const { initial, projects, onSave, onDelete, onAddLog, onDeleteLog, onClose } = props;
+  const { initial, projects, onSave, onDelete, onAddLog, onDeleteLog, onFocus, isFocused, onClose } = props;
   const [title, setTitle] = useState(initial?.title ?? '');
   const [projectId, setProjectId] = useState<string | null>(initial?.projectId ?? null);
   const [plannedMin, setPlannedMin] = useState(initial?.plannedMin ?? 30);
@@ -2015,6 +2296,11 @@ function TodoSheet(props: {
       archived: initial?.archived ?? false,
       // sub-activities are no longer captured here – existing ones pass through
       checklist: initial?.checklist ?? [],
+      // Fokus fields are edited in the Fokus tab – pass them through unchanged
+      goal: initial?.goal ?? '',
+      deliverable: initial?.deliverable ?? '',
+      customer: initial?.customer ?? '',
+      focusedAt: initial?.focusedAt ?? null,
       log,
       // Ziele 2026 were removed from the UI – a stored assignment passes through
       initiativeId: initial?.initiativeId ?? null,
@@ -2216,6 +2502,16 @@ function TodoSheet(props: {
             <button type="button" onClick={onClose} style={{ flex: 1, padding: 13, background: C.lt2, color: C.dk1, fontSize: 14, fontWeight: 700 }}>Abbrechen</button>
             <button type="button" onClick={save} disabled={!canSave} style={{ flex: 2, padding: 13, background: canSave ? C.accent1 : '#C7CFD4', color: C.lt1, fontSize: 14, fontWeight: 700, cursor: canSave ? 'pointer' : 'not-allowed' }}>Speichern</button>
           </div>
+          {initial && onFocus && !isFocused && (
+            <button
+              type="button"
+              onClick={() => { if (canSave) onFocus(current()); }}
+              disabled={!canSave}
+              style={{ width: '100%', marginTop: 10, padding: 12, background: C.lt1, border: '1px solid ' + FOCUS_COLOR, color: FOCUS_COLOR, fontSize: 13, fontWeight: 700, cursor: canSave ? 'pointer' : 'not-allowed' }}
+            >
+              ◎ Speichern und in den Fokus nehmen
+            </button>
+          )}
 
           {onDelete &&
             (confirmDelete ? (
