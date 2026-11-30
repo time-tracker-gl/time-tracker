@@ -1100,9 +1100,9 @@ function BottomNav({ tab, onSelect }: { tab: Tab; onSelect: (t: Tab) => void }) 
   );
   // [tab, label ('' = icon only), icon, accent colour (null = default blue)]
   const items: [Tab, string, React.ReactNode, string | null][] = [
-    ['heute', 'Heute', SunIcon({ size: 19 }), null],
     ['tasks', 'Tasks', checklist, null],
     ['matrix', 'Matrix', gridIcon, null],
+    ['heute', 'Heute', SunIcon({ size: 19 }), null],
     ['report', 'Reporting', '▥', null],
     ['admin', 'Admin', wrench, null],
   ];
@@ -1347,18 +1347,36 @@ function TaskTable(props: {
 }
 
 /* ======================= MATRIX ======================= */
-/** Background of a matrix cell: red (most urgent & important) … green (least),
- *  driven by the same priority score as the task list (urgency rank + importance). */
-function matrixCellColor(urgency: number, importance: number): string {
-  const max = URGENCY_ORDER.length - 1 + IMPORTANCE_LABELS.length - 1;
-  const score = (urgencyRank(urgency) + importance) / max; // 0 = red … 1 = green
-  return `hsl(${Math.round(score * 120)}, 70%, 84%)`;
+/** Eisenhower matrix: the fine urgency/importance levels of a task are folded
+ *  into two columns (nicht dringend | dringend) and two rows (wichtig | nicht
+ *  wichtig). Urgency ids: 0 sofort, 1 max 2 Std, 2 heute, 6 morgen count as
+ *  dringend; importance 0/1 (very high, high) counts as wichtig. */
+const MATRIX_COLS: { label: string; sub: string; urgent: boolean }[] = [
+  { label: 'nicht dringend', sub: '2 Tage … später', urgent: false },
+  { label: 'dringend', sub: 'sofort … morgen', urgent: true },
+];
+const MATRIX_ROWS: { label: string; sub: string; important: boolean }[] = [
+  { label: 'wichtig', sub: 'very high, high', important: true },
+  { label: 'nicht wichtig', sub: 'medium … very low', important: false },
+];
+const URGENT_IDS = [0, 1, 2, 6];
+function isUrgent(t: Todo): boolean {
+  return URGENT_IDS.includes(URGENCY_ORDER[urgencyRank(t.urgency)]);
+}
+function isImportant(t: Todo): boolean {
+  return t.importance <= 1;
+}
+/** Quadrant name and colour: red (dringend & wichtig) … green (weder noch). */
+function quadrant(urgent: boolean, important: boolean): { name: string; color: string } {
+  if (urgent && important) return { name: 'Sofort tun', color: 'hsl(0, 70%, 84%)' };
+  if (important) return { name: 'Planen', color: 'hsl(60, 70%, 84%)' };
+  if (urgent) return { name: 'Delegieren', color: 'hsl(60, 70%, 84%)' };
+  return { name: 'Weglassen', color: 'hsl(120, 70%, 84%)' };
 }
 const CATEGORY_DOT: Record<TodoCategory, string> = { projekt: '#2B5FAE', akquise: '#19B3C6', intern: '#7B3FB8' };
 
-/** Visual aid: open tasks laid out by Fristigkeit (x, später → sofort) and
- *  Wichtigkeit (y, very high on top). Each cell shows how many tasks sit there;
- *  tapping it lists them below (several tasks often share a cell). */
+/** Visual aid: open tasks in the four Eisenhower quadrants. Each quadrant shows
+ *  how many tasks sit there; tapping it lists them below. */
 function MatrixView(props: {
   state: AppState;
   onEdit: (t: Todo) => void;
@@ -1368,34 +1386,29 @@ function MatrixView(props: {
   const { state: s, onEdit, onToggleToday, onComplete } = props;
   const [cat, setCat] = useState<'alle' | TodoCategory>('alle');
   const [query, setQuery] = useState('');
-  const [sel, setSel] = useState<{ u: number; w: number } | null>(null);
+  const [sel, setSel] = useState<{ urgent: boolean; important: boolean } | null>(null);
   const today = localISODate();
   const q = query.trim().toLowerCase();
-  const columns = URGENCY_ORDER.slice().reverse(); // left = später … right = sofort
 
   const projectName = (t: Todo) => (t.projectId ? s.projects.find((p) => p.id === t.projectId)?.name ?? '' : '');
   const inCat = s.todos.filter((t) => !t.archived && (cat === 'alle' || safeCategory(t.category) === cat));
   const matches = (t: Todo) => q === '' || (t.title + ' ' + projectName(t)).toLowerCase().includes(q);
   const visible = inCat.filter(matches);
-  // the urgency id of a task, folded to a known option so every task lands in a column
-  const uOf = (t: Todo) => URGENCY_ORDER[urgencyRank(t.urgency)];
-  const wOf = (t: Todo) => Math.min(Math.max(t.importance, 0), IMPORTANCE_LABELS.length - 1);
-  const byPlanned = (a: Todo, b: Todo) => a.plannedMin - b.plannedMin || a.title.localeCompare(b.title, 'de');
+  const inCell = (t: Todo, urgent: boolean, important: boolean) => isUrgent(t) === urgent && isImportant(t) === important;
+  const byPrio = (a: Todo, b: Todo) =>
+    urgencyRank(a.urgency) + a.importance - (urgencyRank(b.urgency) + b.importance) || a.plannedMin - b.plannedMin || a.title.localeCompare(b.title, 'de');
 
-  const list = sel
-    ? visible.filter((t) => uOf(t) === sel.u && wOf(t) === sel.w).sort(byPlanned)
-    : q !== ''
-      ? visible.slice().sort((a, b) => urgencyRank(a.urgency) + a.importance - (urgencyRank(b.urgency) + b.importance) || byPlanned(a, b))
-      : null;
-  const listTitle = sel ? `Frist „${URGENCY_LABELS[sel.u]}“ · Wichtigkeit „${IMPORTANCE_LABELS[sel.w]}“` : 'Suchtreffer';
+  const list = sel ? visible.filter((t) => inCell(t, sel.urgent, sel.important)).sort(byPrio) : q !== '' ? visible.slice().sort(byPrio) : null;
+  const listTitle = sel ? `${quadrant(sel.urgent, sel.important).name} · ${sel.urgent ? 'dringend' : 'nicht dringend'} × ${sel.important ? 'wichtig' : 'nicht wichtig'}` : 'Suchtreffer';
 
-  const axisLabel: CSSProperties = { fontSize: 10, color: '#5E7184', lineHeight: 1.1 };
+  const axisLabel: CSSProperties = { fontSize: 11, color: '#5E7184', lineHeight: 1.2 };
+  const axisSub: CSSProperties = { display: 'block', fontSize: 9, color: C.muted };
 
   return (
     <section style={{ padding: '18px 14px 36px' }}>
       <div style={{ padding: '0 6px', marginBottom: 12 }}>
         <div style={{ fontSize: 11, letterSpacing: '.14em', textTransform: 'uppercase', color: C.greyFooter, fontWeight: 700 }}>Matrix</div>
-        <div style={{ fontSize: 13, color: C.greyFooter, marginTop: 3 }}>Fristigkeit × Wichtigkeit · Feld antippen</div>
+        <div style={{ fontSize: 13, color: C.greyFooter, marginTop: 3 }}>Dringlichkeit × Wichtigkeit · Feld antippen</div>
       </div>
 
       <input
@@ -1414,62 +1427,60 @@ function MatrixView(props: {
         ))}
       </div>
 
-      <div style={{ fontSize: 10, letterSpacing: '.12em', textTransform: 'uppercase', color: C.accent1, fontWeight: 700, margin: '0 0 4px 46px', display: 'flex', justifyContent: 'space-between' }}>
-        <span>← später</span>
-        <span>Fristigkeit</span>
-        <span>dringender →</span>
-      </div>
-      <div style={{ display: 'grid', gridTemplateColumns: `44px repeat(${columns.length}, minmax(0, 1fr))`, gap: 2 }}>
-        {IMPORTANCE_LABELS.map((wLabel, w) => (
-          <Fragment key={w}>
-            <div style={{ ...axisLabel, display: 'flex', alignItems: 'center', justifyContent: 'flex-end', textAlign: 'right', paddingRight: 4 }}>{wLabel}</div>
-            {columns.map((u) => {
-              const all = inCat.filter((t) => uOf(t) === u && wOf(t) === w);
-              const hits = all.filter(matches);
-              const n = q === '' ? all.length : hits.length;
-              const on = !!sel && sel.u === u && sel.w === w;
+      <div style={{ display: 'grid', gridTemplateColumns: '62px repeat(2, minmax(0, 1fr))', gap: 2 }}>
+        {MATRIX_ROWS.map((row) => (
+          <Fragment key={row.label}>
+            <div style={{ ...axisLabel, display: 'flex', alignItems: 'center', justifyContent: 'flex-end', textAlign: 'right', paddingRight: 6 }}>
+              <span>{row.label}<span style={axisSub}>{row.sub}</span></span>
+            </div>
+            {MATRIX_COLS.map((col) => {
+              const quad = quadrant(col.urgent, row.important);
+              const all = inCat.filter((t) => inCell(t, col.urgent, row.important));
+              const n = q === '' ? all.length : all.filter(matches).length;
+              const on = !!sel && sel.urgent === col.urgent && sel.important === row.important;
               const cats = TASK_CATEGORIES.filter((c) => all.some((t) => safeCategory(t.category) === c));
               return (
                 <button
-                  key={u}
+                  key={col.label}
                   type="button"
-                  onClick={() => setSel(on ? null : { u, w })}
-                  aria-label={`Frist ${URGENCY_LABELS[u]}, Wichtigkeit ${wLabel}: ${n} Aufgabe${n === 1 ? '' : 'n'}`}
+                  onClick={() => setSel(on ? null : { urgent: col.urgent, important: row.important })}
+                  aria-label={`${quad.name}: ${n} Aufgabe${n === 1 ? '' : 'n'}`}
                   aria-pressed={on}
                   style={{
-                    position: 'relative',
-                    aspectRatio: '1',
-                    padding: 0,
+                    minHeight: 104,
+                    padding: '8px 4px',
                     display: 'flex',
+                    flexDirection: 'column',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    background: matrixCellColor(u, w),
+                    gap: 6,
+                    background: quad.color,
                     outline: on ? '3px solid ' + C.accent1 : 'none',
                     outlineOffset: -1,
                     zIndex: on ? 1 : 0,
                     cursor: 'pointer',
                   }}
                 >
-                  {all.length > 0 && (
-                    <>
-                      <span style={{ minWidth: 24, height: 24, padding: '0 6px', borderRadius: 12, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, fontWeight: 700, background: n > 0 ? C.dk1 : 'rgba(255,255,255,.7)', color: n > 0 ? C.lt1 : C.muted }}>
-                        {n}
-                      </span>
-                      <span style={{ position: 'absolute', bottom: 3, left: 0, right: 0, display: 'flex', justifyContent: 'center', gap: 2 }}>
-                        {cats.map((c) => (
-                          <span key={c} style={{ width: 5, height: 5, borderRadius: '50%', background: CATEGORY_DOT[c] }} />
-                        ))}
-                      </span>
-                    </>
-                  )}
+                  <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: '.06em', textTransform: 'uppercase', color: 'rgba(14,23,33,.65)' }}>{quad.name}</span>
+                  <span style={{ minWidth: 30, height: 30, padding: '0 8px', borderRadius: 15, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 14, fontWeight: 700, background: n > 0 ? C.dk1 : 'rgba(255,255,255,.7)', color: n > 0 ? C.lt1 : C.muted }}>
+                    {n}
+                  </span>
+                  <span style={{ display: 'flex', gap: 3, height: 6 }}>
+                    {cats.map((c) => (
+                      <span key={c} style={{ width: 6, height: 6, borderRadius: '50%', background: CATEGORY_DOT[c] }} />
+                    ))}
+                  </span>
                 </button>
               );
             })}
           </Fragment>
         ))}
         <div />
-        {columns.map((u) => (
-          <div key={u} style={{ ...axisLabel, textAlign: 'center', paddingTop: 4, overflowWrap: 'anywhere' }}>{URGENCY_LABELS[u]}</div>
+        {MATRIX_COLS.map((col) => (
+          <div key={col.label} style={{ ...axisLabel, textAlign: 'center', paddingTop: 4 }}>
+            {col.label}
+            <span style={axisSub}>{col.sub}</span>
+          </div>
         ))}
       </div>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, fontSize: 11, color: '#5E7184', marginTop: 10 }}>
@@ -1479,7 +1490,6 @@ function MatrixView(props: {
             {CATEGORY_LABELS[c]}
           </span>
         ))}
-        <span>Farbe: rot = dringend &amp; wichtig … grün = weder noch</span>
       </div>
 
       {list === null ? (
@@ -1497,7 +1507,8 @@ function MatrixView(props: {
           ) : (
             list.map((t) => {
               const pname = projectName(t);
-              const info = [CATEGORY_LABELS[safeCategory(t.category)], ...(pname ? [pname] : []), ...(sel ? [] : [`${URGENCY_LABELS[uOf(t)]} / ${IMPORTANCE_LABELS[wOf(t)]}`])];
+              const level = `${URGENCY_LABELS[URGENCY_ORDER[urgencyRank(t.urgency)]]} / ${IMPORTANCE_LABELS[Math.min(Math.max(t.importance, 0), IMPORTANCE_LABELS.length - 1)]}`;
+              const info = [CATEGORY_LABELS[safeCategory(t.category)], ...(pname ? [pname] : []), level];
               return (
                 <div
                   key={t.id}
