@@ -4,7 +4,7 @@ import { C, PALETTE } from './theme';
 import { fmtClock, fmtDur, nowMinutes } from './lib/time';
 import { periodRange } from './lib/aggregate';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
-import { buildImportPrompt, parseImport, type ImportCandidate } from './lib/importTasks';
+import { parseImport, type ImportCandidate } from './lib/importTasks';
 import { Login } from './components/Login';
 import { SetPassword } from './components/SetPassword';
 import {
@@ -2264,8 +2264,8 @@ interface ImportRow {
   unmatched: boolean;
 }
 
-/** Import tasks that an external AI extracted from a transcript: copy the
- *  template for the AI → paste its answer → review each task (Fälligkeit,
+/** Import tasks that an external AI extracted from a transcript: paste the
+ *  JSON → review each task (Fälligkeit,
  *  Fristigkeit, Wichtigkeit always editable) and take it over or reject it.
  *  "Übernehmen" creates that task right away and removes it from the list.
  *  The app itself sends nothing anywhere. */
@@ -2279,24 +2279,13 @@ function ImportSheet(props: {
   const { projects, todos, onImport } = props;
   const active = projects.filter((p) => !p.archived).sort((a, b) => TASK_CATEGORIES.indexOf(a.category) - TASK_CATEGORIES.indexOf(b.category) || a.sort - b.sort);
   const today = localISODate();
-  const prompt = buildImportPrompt({ today, projects: active.map((p) => p.name), urgency: URGENCY_ORDER.map((u) => URGENCY_LABELS[u]), importance: IMPORTANCE_LABELS });
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [copyState, setCopyState] = useState<'idle' | 'ok' | 'manual'>('idle');
   const [rows, setRows] = useState<ImportRow[] | null>(null);
   const [source, setSource] = useState('');
   const [markToday, setMarkToday] = useState(false);
   const [imported, setImported] = useState(0);
   const onClose = () => props.onClose(imported);
-
-  async function copyPrompt() {
-    try {
-      await navigator.clipboard.writeText(prompt);
-      setCopyState('ok');
-    } catch {
-      setCopyState('manual'); // e.g. clipboard blocked – show the text to copy by hand
-    }
-  }
 
   function check() {
     try {
@@ -2381,27 +2370,12 @@ function ImportSheet(props: {
         <div style={{ padding: '4px 20px 24px' }}>
           {!rows ? (
             <>
-              {label('1 · Vorlage für deine KI')}
-              <div style={{ fontSize: 13, color: C.dk1, lineHeight: 1.45, background: C.lt2, border: '1px solid #D5DBDF', padding: 10 }}>
-                Kopiere die Vorlage und gib sie zusammen mit dem Transkript deiner KI (z. B. Claude, ChatGPT, Copilot). Sie antwortet mit einem Datenblock.
-              </div>
-              <button type="button" onClick={copyPrompt} style={{ width: '100%', marginTop: 8, padding: 11, background: C.lt1, border: '1px solid ' + C.accent1, color: C.accent1, fontSize: 13, fontWeight: 700 }}>
-                ⧉ Vorlage kopieren
-              </button>
-              {copyState === 'ok' && <div style={{ fontSize: 12, color: '#2E8B3D', fontWeight: 700, marginTop: 6 }}>✓ Vorlage kopiert (mit Projektliste und Format)</div>}
-              {copyState === 'manual' && (
-                <>
-                  <div style={{ fontSize: 12, color: C.critical, fontWeight: 700, marginTop: 6 }}>Kopieren wurde blockiert – bitte den Text unten markieren und kopieren:</div>
-                  <textarea readOnly value={prompt} onFocus={(e) => e.target.select()} style={{ width: '100%', height: 120, marginTop: 6, border: '1px solid #D5DBDF', background: C.lt2, padding: 8, fontSize: 12, fontFamily: 'ui-monospace, monospace', resize: 'none' }} />
-                </>
-              )}
-
-              {label('2 · Antwort der KI einfügen')}
+              {label('Aufgaben-JSON einfügen')}
               <textarea
                 value={text}
                 onChange={(e) => setText(e.target.value)}
-                placeholder="Antwort hier einfügen …"
-                aria-label="Antwort der KI"
+                placeholder="Aufgaben-Import aus meinGPT hier einfügen …"
+                aria-label="Aufgaben-JSON"
                 style={{ width: '100%', height: 150, border: '1px solid #D5DBDF', background: C.lt2, padding: 10, fontSize: 13, fontFamily: 'ui-monospace, monospace', resize: 'none', outline: 'none' }}
               />
               {error && <div style={{ fontSize: 12, color: C.critical, fontWeight: 700, marginTop: 6 }}>{error}</div>}
