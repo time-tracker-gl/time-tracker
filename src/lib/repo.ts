@@ -242,6 +242,10 @@ interface DbTodo {
   today_sort?: number | null;
   due_date?: string | null;
   due_added?: string | null;
+  goal?: string | null;
+  deliverable?: string | null;
+  customer?: string | null;
+  focused_at?: string | null;
 }
 
 export async function loadTodos(): Promise<Todo[]> {
@@ -270,6 +274,10 @@ export async function loadTodos(): Promise<Todo[]> {
     todaySort: t.today_sort ?? null,
     dueDate: t.due_date ?? null,
     dueAddedOn: t.due_added ?? null,
+    goal: t.goal ?? '',
+    deliverable: t.deliverable ?? '',
+    customer: t.customer ?? '',
+    focusedAt: t.focused_at ?? null,
   }));
 }
 
@@ -306,11 +314,15 @@ export async function syncTodos(todos: Todo[]): Promise<void> {
       today_sort: t.todaySort ?? null,
       due_date: t.dueDate ?? null,
       due_added: t.dueAddedOn ?? null,
+      goal: t.goal ?? '',
+      deliverable: t.deliverable ?? '',
+      customer: t.customer ?? '',
+      focused_at: t.focusedAt ?? null,
     }));
     let { error } = await supabase.from('todos').upsert(rows);
     // On a DB that predates newer columns (photo, log): drop the missing column
     // named in the "42703 undefined_column" error and retry, so saving keeps working.
-    for (let attempt = 0; attempt < 6 && error && error.code === '42703'; attempt++) {
+    for (let attempt = 0; attempt < 10 && error && error.code === '42703'; attempt++) {
       const m = /column (?:"?todos"?\.)?"?(\w+)"?/i.exec(error.message);
       if (!m) break;
       const col = m[1];

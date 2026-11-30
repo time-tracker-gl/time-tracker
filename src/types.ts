@@ -48,7 +48,7 @@ export interface DaySegment extends Segment {
 }
 
 /** Bottom-nav entries. */
-export type Tab = 'heute' | 'tasks' | 'matrix' | 'report' | 'admin';
+export type Tab = 'heute' | 'tasks' | 'matrix' | 'fokus' | 'report' | 'admin';
 
 /** Priority of a 2026 goal or initiative; drives sorting and filtering in the
  *  goals tab. */
@@ -127,6 +127,15 @@ export interface Todo {
   /** day the task was last put on the Heute list automatically because it was
    *  due – so a manual removal on that day sticks */
   dueAddedOn?: string | null;
+  /** Fokus: what the task should achieve */
+  goal?: string;
+  /** Fokus: the planned result object (e.g. "Angebot als PDF") */
+  deliverable?: string;
+  /** Fokus: the customer the task is for (free text) */
+  customer?: string;
+  /** ISO timestamp the task was put in focus; at most one open task has it
+   *  (null = not in focus). Activities are stored in `checklist`. */
+  focusedAt?: string | null;
 }
 export type TileLayout = 'grid' | 'sized' | 'list';
 export type ReportPeriod = 'heute' | 'woche' | 'monat' | 'jahr' | 'zeitraum';

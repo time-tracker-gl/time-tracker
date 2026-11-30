@@ -85,6 +85,10 @@ create table if not exists public.todos (
   today_sort  integer,                                 -- position within the "Heute" list
   due_date    text,                                    -- optional due date (YYYY-MM-DD); drives the urgency
   due_added   text,                                    -- day the task was last auto-added to "Heute" for being due
+  goal        text not null default '',                -- Fokus: what the task should achieve
+  deliverable text not null default '',                -- Fokus: planned result object
+  customer    text not null default '',                -- Fokus: customer (free text)
+  focused_at  text,                                    -- ISO time the task was put in focus (null = not in focus)
   created_at  timestamptz not null default now()
 );
 
@@ -102,6 +106,10 @@ alter table public.todos add column if not exists today_day text;
 alter table public.todos add column if not exists today_sort integer;
 alter table public.todos add column if not exists due_date text;
 alter table public.todos add column if not exists due_added text;
+alter table public.todos add column if not exists goal text not null default '';
+alter table public.todos add column if not exists deliverable text not null default '';
+alter table public.todos add column if not exists customer text not null default '';
+alter table public.todos add column if not exists focused_at text;
 
 create index if not exists todos_user_idx on public.todos (user_id, created_at);
 
