@@ -4,6 +4,7 @@ import { C, PALETTE } from './theme';
 import { fmtClock, fmtDur, nowMinutes } from './lib/time';
 import { periodRange } from './lib/aggregate';
 import { isSupabaseConfigured, supabase } from './lib/supabase';
+import { buildImportPrompt, parseImport, type ImportCandidate } from './lib/importTasks';
 import { Login } from './components/Login';
 import { SetPassword } from './components/SetPassword';
 import {
@@ -224,6 +225,9 @@ export default function App() {
 
   // Daily-Tasks editor sheet: null = closed, 'new' = create, Todo = edit.
   const [todoSheet, setTodoSheet] = useState<Todo | 'new' | null>(null);
+  // task import from an external AI (transcript): sheet open + last result notice
+  const [importOpen, setImportOpen] = useState(false);
+  const [importNotice, setImportNotice] = useState<string | null>(null);
   // pending confirmation dialog (e.g. before archiving a task / completing a booking)
   const [confirm, setConfirm] = useState<{ message: string; confirmLabel: string; onConfirm: () => void } | null>(null);
 
@@ -801,6 +805,9 @@ export default function App() {
             <DailyTasksView
               state={s}
               onAdd={() => setTodoSheet('new')}
+              onImport={() => setImportOpen(true)}
+              notice={importNotice}
+              onDismissNotice={() => setImportNotice(null)}
               onEdit={(t) => setTodoSheet(t)}
               onToggleToday={toggleToday}
               onComplete={requestComplete}
@@ -839,6 +846,26 @@ export default function App() {
             }}
             isFocused={todoSheet !== 'new' && focusTodo?.id === todoSheet.id}
             onClose={() => setTodoSheet(null)}
+          />
+        )}
+
+        {/* Task import (from an external AI) */}
+        {importOpen && (
+          <ImportSheet
+            projects={s.projects}
+            todos={s.todos}
+            onImport={(todos, markToday) => {
+              const day = localISODate();
+              setState((st) => {
+                const sorts = st.todos.filter((x) => x.todayDay === day && !x.archived).map((x) => x.todaySort ?? 0);
+                let next = sorts.length ? Math.max(...sorts) + 1 : 0;
+                const added = markToday ? todos.map((t) => ({ ...t, todayDay: day, todaySort: next++ })) : todos;
+                return { todos: st.todos.concat(added) };
+              });
+              setImportNotice(`✓ ${todos.length} Aufgabe${todos.length === 1 ? '' : 'n'} übernommen${markToday ? ' und für heute vorgemerkt' : ''}`);
+              setImportOpen(false);
+            }}
+            onClose={() => setImportOpen(false)}
           />
         )}
 
@@ -1981,11 +2008,14 @@ function TodayView(props: {
 function DailyTasksView(props: {
   state: AppState;
   onAdd: () => void;
+  onImport: () => void;
+  notice: string | null;
+  onDismissNotice: () => void;
   onEdit: (t: Todo) => void;
   onToggleToday: (id: string) => void;
   onComplete: (id: string) => void;
 }) {
-  const { state: s, onAdd, onEdit, onToggleToday, onComplete } = props;
+  const { state: s, onAdd, onImport, notice, onDismissNotice, onEdit, onToggleToday, onComplete } = props;
   const provisional = s.todos.filter((t) => !t.archived && t.title.trim() === '');
   const [sortKey, setSortKey] = useState<TaskSortKey>(() => (localStorage.getItem(TASK_LIST_MODE_KEY) === 'frist' ? 'urgency' : 'prio'));
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
@@ -2082,10 +2112,22 @@ function DailyTasksView(props: {
           <div style={{ fontSize: 11, letterSpacing: '.14em', textTransform: 'uppercase', color: C.greyFooter, fontWeight: 700 }}>Tasks</div>
           <div style={{ fontSize: 13, color: C.greyFooter, marginTop: 3 }}>Alle offenen Aufgaben · ☀ = für heute vormerken</div>
         </div>
-        <button type="button" onClick={onAdd} style={{ flex: '0 0 auto', padding: '9px 14px', background: C.accent1, color: C.lt1, fontSize: 12, fontWeight: 700, letterSpacing: '.04em', textTransform: 'uppercase', whiteSpace: 'nowrap' }}>
-          + Aufgabe
-        </button>
+        <div style={{ display: 'flex', gap: 6, flex: '0 0 auto' }}>
+          <button type="button" onClick={onImport} title="Aufgaben aus einer KI-Antwort übernehmen" style={{ padding: '9px 10px', background: C.lt1, border: '1px solid ' + C.accent1, color: C.accent1, fontSize: 12, fontWeight: 700, letterSpacing: '.04em', textTransform: 'uppercase', whiteSpace: 'nowrap' }}>
+            ⇩ Import
+          </button>
+          <button type="button" onClick={onAdd} style={{ padding: '9px 14px', background: C.accent1, color: C.lt1, fontSize: 12, fontWeight: 700, letterSpacing: '.04em', textTransform: 'uppercase', whiteSpace: 'nowrap' }}>
+            + Aufgabe
+          </button>
+        </div>
       </div>
+
+      {notice && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, background: '#2E8B3D', color: C.lt1, padding: '9px 12px', fontSize: 13, fontWeight: 700, marginBottom: 14 }}>
+          <span style={{ flex: '1 1 auto' }}>{notice}</span>
+          <button type="button" onClick={onDismissNotice} aria-label="Hinweis schließen" style={{ background: 'transparent', color: C.lt1, fontSize: 14 }}>✕</button>
+        </div>
+      )}
 
       {s.todos.filter((t) => !t.archived).length === 0 ? (
         <div style={{ fontSize: 13, color: C.muted, padding: '8px 0' }}>Noch keine Aufgaben – lege mit „+ Aufgabe" eine an.</div>
@@ -2205,6 +2247,234 @@ function compressPhoto(file: File): Promise<string> {
     img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('decode')); };
     img.src = url;
   });
+}
+
+/* ======================= IMPORT ======================= */
+/** One import candidate in the preview: taken or rejected, plus the project
+ *  the user picked when the AI's project name did not match. */
+interface ImportRow {
+  c: ImportCandidate;
+  take: boolean;
+  duplicate: boolean;
+  projectId: string | null;
+  /** the AI's project name matched none of the user's projects → show a picker */
+  unmatched: boolean;
+}
+
+/** Import tasks that an external AI extracted from a transcript: copy the
+ *  template for the AI → paste its answer → review (take / reject each) →
+ *  create the tasks. The app itself sends nothing anywhere. */
+function ImportSheet(props: {
+  projects: Project[];
+  todos: Todo[];
+  onImport: (todos: Todo[], markToday: boolean) => void;
+  onClose: () => void;
+}) {
+  const { projects, todos, onImport, onClose } = props;
+  const active = projects.filter((p) => !p.archived).sort((a, b) => TASK_CATEGORIES.indexOf(a.category) - TASK_CATEGORIES.indexOf(b.category) || a.sort - b.sort);
+  const today = localISODate();
+  const prompt = buildImportPrompt({ today, projects: active.map((p) => p.name), urgency: URGENCY_ORDER.map((u) => URGENCY_LABELS[u]), importance: IMPORTANCE_LABELS });
+  const [text, setText] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [copyState, setCopyState] = useState<'idle' | 'ok' | 'manual'>('idle');
+  const [rows, setRows] = useState<ImportRow[] | null>(null);
+  const [source, setSource] = useState('');
+  const [markToday, setMarkToday] = useState(false);
+
+  async function copyPrompt() {
+    try {
+      await navigator.clipboard.writeText(prompt);
+      setCopyState('ok');
+    } catch {
+      setCopyState('manual'); // e.g. clipboard blocked – show the text to copy by hand
+    }
+  }
+
+  function check() {
+    try {
+      const res = parseImport(text, { urgency: URGENCY_LABELS, importance: IMPORTANCE_LABELS, durations: DURATION_OPTIONS });
+      const openTitles = new Set(todos.filter((t) => !t.archived).map((t) => t.title.trim().toLowerCase()));
+      setRows(
+        res.tasks.map((c) => {
+          const match = active.find((p) => p.name.trim().toLowerCase() === c.projectName.toLowerCase());
+          const duplicate = openTitles.has(c.title.toLowerCase());
+          return { c, take: !duplicate, duplicate, projectId: match?.id ?? null, unmatched: !match };
+        }),
+      );
+      setSource(res.source);
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Der Text konnte nicht gelesen werden.');
+    }
+  }
+
+  const taken = rows?.filter((r) => r.take) ?? [];
+  const missingProject = taken.some((r) => !r.projectId);
+
+  function doImport() {
+    if (!rows || taken.length === 0 || missingProject) return;
+    const base = Date.now();
+    const created: Todo[] = taken.map((r, i) => {
+      const p = projects.find((x) => x.id === r.projectId)!;
+      const c = r.c;
+      const log: TodoLogEntry[] = [];
+      const at = new Date().toISOString();
+      if (c.note) log.push({ at, text: c.note });
+      if (source) log.push({ at, text: `Übernommen aus: ${source}` });
+      return {
+        id: 't' + base + '-' + i,
+        title: c.title,
+        category: isCategory(p.category) ? p.category : 'projekt',
+        projectId: p.id,
+        plannedMin: c.plannedMin ?? 30,
+        urgency: c.dueDate ? urgencyForDue(c.dueDate, today) : c.urgency !== null ? c.urgency : 4,
+        importance: c.importance ?? 2,
+        drawing: null,
+        photo: null,
+        zug: false,
+        archived: false,
+        checklist: c.activities.map((a) => ({ text: a, done: false })),
+        log,
+        dueDate: c.dueDate,
+        goal: c.goal,
+        deliverable: c.deliverable,
+        customer: c.customer,
+      };
+    });
+    onImport(created, markToday);
+  }
+
+  const label = (txt: string) => (
+    <div style={{ fontSize: 11, letterSpacing: '.12em', textTransform: 'uppercase', color: C.greyFooter, fontWeight: 700, margin: '16px 0 8px' }}>{txt}</div>
+  );
+  const meta: CSSProperties = { fontSize: 10, fontWeight: 700, padding: '2px 6px', background: C.lt2, color: '#5E7184' };
+  const warn: CSSProperties = { ...meta, background: '#FDEBDD', color: '#A4521A' };
+
+  return (
+    <div onClick={onClose} style={{ position: 'absolute', inset: 0, background: 'rgba(14,23,33,.4)', zIndex: 30, display: 'flex', alignItems: 'flex-end', animation: 'tkFade .18s ease' }}>
+      <div onClick={(e) => e.stopPropagation()} style={{ width: '100%', maxHeight: '92vh', overflowY: 'auto', background: C.lt1, animation: 'tkRise .26s cubic-bezier(.16,.84,.44,1)', boxShadow: '0 -8px 30px rgba(14,23,33,.2)' }}>
+        <div style={{ background: C.accent1, padding: '14px 20px 14px' }}>
+          <div style={{ width: 38, height: 4, background: 'rgba(255,255,255,.45)', margin: '0 auto 14px' }} />
+          <div style={{ fontSize: 20, fontWeight: 700, color: C.lt1 }}>Aufgaben importieren</div>
+          <div style={{ display: 'flex', gap: 4, marginTop: 10 }}>
+            <span style={{ flex: 1, height: 4, background: C.lt1 }} />
+            <span style={{ flex: 1, height: 4, background: rows ? C.lt1 : 'rgba(255,255,255,.3)' }} />
+          </div>
+        </div>
+
+        <div style={{ padding: '4px 20px 24px' }}>
+          {!rows ? (
+            <>
+              {label('1 · Vorlage für deine KI')}
+              <div style={{ fontSize: 13, color: C.dk1, lineHeight: 1.45, background: C.lt2, border: '1px solid #D5DBDF', padding: 10 }}>
+                Kopiere die Vorlage und gib sie zusammen mit dem Transkript deiner KI (z. B. Claude, ChatGPT, Copilot). Sie antwortet mit einem Datenblock.
+              </div>
+              <button type="button" onClick={copyPrompt} style={{ width: '100%', marginTop: 8, padding: 11, background: C.lt1, border: '1px solid ' + C.accent1, color: C.accent1, fontSize: 13, fontWeight: 700 }}>
+                ⧉ Vorlage kopieren
+              </button>
+              {copyState === 'ok' && <div style={{ fontSize: 12, color: '#2E8B3D', fontWeight: 700, marginTop: 6 }}>✓ Vorlage kopiert (mit Projektliste und Format)</div>}
+              {copyState === 'manual' && (
+                <>
+                  <div style={{ fontSize: 12, color: C.critical, fontWeight: 700, marginTop: 6 }}>Kopieren wurde blockiert – bitte den Text unten markieren und kopieren:</div>
+                  <textarea readOnly value={prompt} onFocus={(e) => e.target.select()} style={{ width: '100%', height: 120, marginTop: 6, border: '1px solid #D5DBDF', background: C.lt2, padding: 8, fontSize: 12, fontFamily: 'ui-monospace, monospace', resize: 'none' }} />
+                </>
+              )}
+
+              {label('2 · Antwort der KI einfügen')}
+              <textarea
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                placeholder="Antwort hier einfügen …"
+                aria-label="Antwort der KI"
+                style={{ width: '100%', height: 150, border: '1px solid #D5DBDF', background: C.lt2, padding: 10, fontSize: 13, fontFamily: 'ui-monospace, monospace', resize: 'none', outline: 'none' }}
+              />
+              {error && <div style={{ fontSize: 12, color: C.critical, fontWeight: 700, marginTop: 6 }}>{error}</div>}
+
+              <div style={{ display: 'flex', gap: 10, marginTop: 18 }}>
+                <button type="button" onClick={onClose} style={{ flex: 1, padding: 13, background: C.lt2, color: C.dk1, fontSize: 14, fontWeight: 700 }}>Abbrechen</button>
+                <button type="button" onClick={check} disabled={text.trim() === ''} style={{ flex: 2, padding: 13, background: text.trim() === '' ? '#C7CFD4' : C.accent1, color: C.lt1, fontSize: 14, fontWeight: 700 }}>Prüfen →</button>
+              </div>
+            </>
+          ) : (
+            <>
+              {label(`Vorschau${source ? ' · ' + source : ''}`)}
+              {rows.map((r, i) => {
+                const c = r.c;
+                const set = (patch: Partial<ImportRow>) => setRows(rows.map((x, k) => (k === i ? { ...x, ...patch } : x)));
+                const proj = r.projectId ? projects.find((p) => p.id === r.projectId)?.name : null;
+                const due = c.dueDate ? `📅 ${fmtDayShort(c.dueDate)}` : c.urgency !== null ? URGENCY_LABELS[c.urgency] : null;
+                const tags = [proj, due, c.importance !== null ? IMPORTANCE_LABELS[c.importance] : null, c.plannedMin ? `${c.plannedMin} min` : null, c.customer ? `Kunde: ${c.customer}` : null, c.activities.length ? `${c.activities.length} Aktivitäten` : null].filter((x): x is string => !!x);
+                return (
+                  <div key={i} style={{ border: '1px solid ' + (r.take ? '#D5DBDF' : '#EAEDEF'), background: r.take ? C.lt1 : C.lt2, padding: '9px 10px', marginBottom: 8 }}>
+                    <div style={{ fontSize: 14, fontWeight: 700, color: r.take ? C.dk1 : C.muted, textDecoration: r.take ? 'none' : 'line-through', overflowWrap: 'anywhere' }}>{c.title}</div>
+                    {!r.take && r.duplicate && <div style={{ marginTop: 4 }}><span style={warn}>gibt es schon als offene Aufgabe</span></div>}
+                    {r.take && (
+                      <>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 5 }}>
+                          {tags.map((t) => (
+                            <span key={t} style={meta}>{t}</span>
+                          ))}
+                          {r.duplicate && <span style={warn}>gibt es schon</span>}
+                          {!r.projectId && <span style={warn}>{c.projectName ? `Projekt „${c.projectName}“ unbekannt` : 'Projekt fehlt'}</span>}
+                        </div>
+                        {c.note && <div style={{ fontSize: 12, color: '#5E7184', marginTop: 5, overflowWrap: 'anywhere' }}>{c.note}</div>}
+                        {r.unmatched && (
+                          <select
+                            value={r.projectId ?? ''}
+                            onChange={(e) => set({ projectId: e.target.value || null })}
+                            aria-label={`Projekt für ${c.title}`}
+                            style={{ width: '100%', marginTop: 6, border: '1px solid #E8772E', background: '#FFF7F0', padding: 6, fontSize: 14 }}
+                          >
+                            <option value="">— Projekt wählen —</option>
+                            {TASK_CATEGORIES.map((cat) => {
+                              const ps = active.filter((p) => p.category === cat);
+                              return ps.length ? (
+                                <optgroup key={cat} label={CATEGORY_LABELS[cat]}>
+                                  {ps.map((p) => (
+                                    <option key={p.id} value={p.id}>{p.name}</option>
+                                  ))}
+                                </optgroup>
+                              ) : null;
+                            })}
+                          </select>
+                        )}
+                      </>
+                    )}
+                    <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
+                      <button type="button" onClick={() => set({ take: true })} aria-pressed={r.take} style={{ flex: 1, padding: '7px 6px', fontSize: 12, fontWeight: 700, border: '1px solid #2E8B3D', background: r.take ? '#2E8B3D' : C.lt1, color: r.take ? C.lt1 : '#2E8B3D' }}>
+                        ✓ Übernehmen
+                      </button>
+                      <button type="button" onClick={() => set({ take: false })} aria-pressed={!r.take} style={{ flex: 1, padding: '7px 6px', fontSize: 12, fontWeight: 700, border: '1px solid ' + C.critical, background: r.take ? C.lt1 : C.critical, color: r.take ? C.critical : C.lt1 }}>
+                        ✕ Ablehnen
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+
+              <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13, color: C.dk1, marginTop: 6 }}>
+                <input type="checkbox" checked={markToday} onChange={(e) => setMarkToday(e.target.checked)} style={{ width: 18, height: 18 }} />
+                ☀ Übernommene Aufgaben auch für heute vormerken
+              </label>
+              {missingProject && <div style={{ fontSize: 12, color: C.critical, fontWeight: 700, marginTop: 8 }}>Bitte für jede übernommene Aufgabe ein Projekt wählen.</div>}
+
+              <div style={{ display: 'flex', gap: 10, marginTop: 16 }}>
+                <button type="button" onClick={() => setRows(null)} style={{ flex: 1, padding: 13, background: C.lt2, color: C.dk1, fontSize: 14, fontWeight: 700 }}>← Zurück</button>
+                <button
+                  type="button"
+                  onClick={doImport}
+                  disabled={taken.length === 0 || missingProject}
+                  style={{ flex: 2, padding: 13, background: taken.length === 0 || missingProject ? '#C7CFD4' : C.accent1, color: C.lt1, fontSize: 14, fontWeight: 700 }}
+                >
+                  {taken.length} Aufgabe{taken.length === 1 ? '' : 'n'} übernehmen
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
 }
 
 /* ======================= TASK EDITOR ======================= */
