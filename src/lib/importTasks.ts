@@ -1,6 +1,5 @@
 /** Import of tasks produced by an external AI (e.g. from a meeting transcript).
- *  The AI is given a template (buildImportPrompt) and answers with a JSON block;
- *  parseImport finds that block in the pasted answer and validates every field,
+ *  The AI (e.g. the meinGPT skill) answers with a JSON block; parseImport finds that block in the pasted answer and validates every field,
  *  so nothing malformed or oversized reaches the task list. */
 
 export interface ImportTaskRaw {
@@ -111,52 +110,4 @@ export function parseImport(
   }
   if (tasks.length === 0) throw new Error('Der Datenblock enthält keine Aufgaben mit Titel.');
   return { source: str(obj.quelle, 200), tasks };
-}
-
-/** The instruction the user hands to the external AI together with the transcript. */
-export function buildImportPrompt(opts: {
-  today: string;
-  projects: string[];
-  urgency: readonly string[];
-  importance: readonly string[];
-}): string {
-  const example = {
-    version: 1,
-    quelle: 'Termin <Kunde/Thema> <Datum>',
-    aufgaben: [
-      {
-        titel: 'Kurzer, konkreter Titel der Aufgabe',
-        projekt: opts.projects[0] ?? '',
-        faellig_am: opts.today,
-        fristigkeit: 'diese Woche',
-        wichtigkeit: 'high',
-        dauer_min: 30,
-        kunde: 'Firma – Ansprechpartner',
-        ziel: 'Was soll erreicht werden?',
-        ergebnisobjekt: 'Was liegt am Ende vor?',
-        aktivitaeten: ['Schritt 1', 'Schritt 2'],
-        notiz: 'Wichtiger Kontext aus dem Termin',
-      },
-    ],
-  };
-  return [
-    'Du bekommst unten das Transkript eines Termins. Finde alle Aufgaben, die ICH erledigen soll (nicht die anderer Teilnehmender).',
-    'Antworte ausschließlich mit einem JSON-Block in genau diesem Format:',
-    '',
-    '```json',
-    JSON.stringify(example, null, 2),
-    '```',
-    '',
-    'Regeln:',
-    '- Pflichtfeld ist nur "titel". Alle anderen Felder weglassen, wenn das Transkript dazu nichts hergibt.',
-    `- "projekt": genau einer dieser Namen, sonst leer lassen: ${opts.projects.map((p) => `"${p}"`).join(', ')}`,
-    `- "faellig_am": nur wenn ein konkreter Termin genannt ist, Format JJJJ-MM-TT. Heute ist ${opts.today}.`,
-    `- "fristigkeit" (nur ohne faellig_am): eines von ${opts.urgency.map((u) => `"${u}"`).join(', ')}`,
-    `- "wichtigkeit": eines von ${opts.importance.map((w) => `"${w}"`).join(', ')}`,
-    '- "dauer_min": geschätzte Dauer in Minuten.',
-    '- "aktivitaeten": nur wenn konkrete Teilschritte besprochen wurden.',
-    '',
-    'Transkript:',
-    '',
-  ].join('\n');
 }
