@@ -862,10 +862,11 @@ export default function App() {
                 const added = markToday ? todos.map((t) => ({ ...t, todayDay: day, todaySort: next++ })) : todos;
                 return { todos: st.todos.concat(added) };
               });
-              setImportNotice(`✓ ${todos.length} Aufgabe${todos.length === 1 ? '' : 'n'} übernommen${markToday ? ' und für heute vorgemerkt' : ''}`);
+            }}
+            onClose={(n) => {
+              if (n > 0) setImportNotice(`✓ ${n} Aufgabe${n === 1 ? '' : 'n'} übernommen`);
               setImportOpen(false);
             }}
-            onClose={() => setImportOpen(false)}
           />
         )}
 
@@ -2250,29 +2251,32 @@ function compressPhoto(file: File): Promise<string> {
 }
 
 /* ======================= IMPORT ======================= */
-/** One import candidate in the preview: taken or rejected, plus the project
- *  the user picked when the AI's project name did not match. */
+/** One import candidate in the preview, still waiting for a decision. */
 interface ImportRow {
+  /** stable key for the list */
+  key: number;
   c: ImportCandidate;
-  take: boolean;
+  /** "Ablehnen" was tapped (stays visible, struck through, can be undone) */
+  rejected: boolean;
   duplicate: boolean;
   projectId: string | null;
   /** the AI's project name matched none of the user's projects → show a picker */
   unmatched: boolean;
-  /** the Fälligkeit/Fristigkeit/Wichtigkeit editor of this row is open */
-  editing: boolean;
 }
 
 /** Import tasks that an external AI extracted from a transcript: copy the
- *  template for the AI → paste its answer → review (take / reject each) →
- *  create the tasks. The app itself sends nothing anywhere. */
+ *  template for the AI → paste its answer → review each task (Fälligkeit,
+ *  Fristigkeit, Wichtigkeit always editable) and take it over or reject it.
+ *  "Übernehmen" creates that task right away and removes it from the list.
+ *  The app itself sends nothing anywhere. */
 function ImportSheet(props: {
   projects: Project[];
   todos: Todo[];
   onImport: (todos: Todo[], markToday: boolean) => void;
-  onClose: () => void;
+  /** close the sheet; `imported` = number of tasks created in this session */
+  onClose: (imported: number) => void;
 }) {
-  const { projects, todos, onImport, onClose } = props;
+  const { projects, todos, onImport } = props;
   const active = projects.filter((p) => !p.archived).sort((a, b) => TASK_CATEGORIES.indexOf(a.category) - TASK_CATEGORIES.indexOf(b.category) || a.sort - b.sort);
   const today = localISODate();
   const prompt = buildImportPrompt({ today, projects: active.map((p) => p.name), urgency: URGENCY_ORDER.map((u) => URGENCY_LABELS[u]), importance: IMPORTANCE_LABELS });
@@ -2282,6 +2286,8 @@ function ImportSheet(props: {
   const [rows, setRows] = useState<ImportRow[] | null>(null);
   const [source, setSource] = useState('');
   const [markToday, setMarkToday] = useState(false);
+  const [imported, setImported] = useState(0);
+  const onClose = () => props.onClose(imported);
 
   async function copyPrompt() {
     try {
@@ -2297,10 +2303,10 @@ function ImportSheet(props: {
       const res = parseImport(text, { urgency: URGENCY_LABELS, importance: IMPORTANCE_LABELS, durations: DURATION_OPTIONS });
       const openTitles = new Set(todos.filter((t) => !t.archived).map((t) => t.title.trim().toLowerCase()));
       setRows(
-        res.tasks.map((c) => {
+        res.tasks.map((c, k) => {
           const match = active.find((p) => p.name.trim().toLowerCase() === c.projectName.toLowerCase());
           const duplicate = openTitles.has(c.title.toLowerCase());
-          return { c, take: !duplicate, duplicate, projectId: match?.id ?? null, unmatched: !match, editing: false };
+          return { key: k, c, rejected: duplicate, duplicate, projectId: match?.id ?? null, unmatched: !match };
         }),
       );
       setSource(res.source);
@@ -2310,44 +2316,52 @@ function ImportSheet(props: {
     }
   }
 
-  const taken = rows?.filter((r) => r.take) ?? [];
-  const missingProject = taken.some((r) => !r.projectId);
-
-  function doImport() {
-    if (!rows || taken.length === 0 || missingProject) return;
-    const base = Date.now();
-    const created: Todo[] = taken.map((r, i) => {
-      const p = projects.find((x) => x.id === r.projectId)!;
-      const c = r.c;
-      const log: TodoLogEntry[] = [];
-      const at = new Date().toISOString();
-      if (c.note) log.push({ at, text: c.note });
-      if (source) log.push({ at, text: `Übernommen aus: ${source}` });
-      return {
-        id: 't' + base + '-' + i,
-        title: c.title,
-        category: isCategory(p.category) ? p.category : 'projekt',
-        projectId: p.id,
-        plannedMin: c.plannedMin ?? 30,
-        urgency: c.dueDate ? urgencyForDue(c.dueDate, today) : c.urgency !== null ? c.urgency : 4,
-        importance: c.importance ?? 2,
-        drawing: null,
-        photo: null,
-        zug: false,
-        archived: false,
-        checklist: c.activities.map((a) => ({ text: a, done: false })),
-        log,
-        dueDate: c.dueDate,
-        goal: c.goal,
-        deliverable: c.deliverable,
-        customer: c.customer,
-      };
-    });
-    onImport(created, markToday);
+  /** Build the task for one reviewed row (project must be set). */
+  function toTodo(r: ImportRow, n: number): Todo {
+    const p = projects.find((x) => x.id === r.projectId)!;
+    const c = r.c;
+    const log: TodoLogEntry[] = [];
+    const at = new Date().toISOString();
+    if (c.note) log.push({ at, text: c.note });
+    if (source) log.push({ at, text: `Übernommen aus: ${source}` });
+    return {
+      id: 't' + Date.now() + '-' + n,
+      title: c.title,
+      category: isCategory(p.category) ? p.category : 'projekt',
+      projectId: p.id,
+      plannedMin: c.plannedMin ?? 30,
+      urgency: c.dueDate ? urgencyForDue(c.dueDate, today) : c.urgency !== null ? c.urgency : 4,
+      importance: c.importance ?? 2,
+      drawing: null,
+      photo: null,
+      zug: false,
+      archived: false,
+      checklist: c.activities.map((a) => ({ text: a, done: false })),
+      log,
+      dueDate: c.dueDate,
+      goal: c.goal,
+      deliverable: c.deliverable,
+      customer: c.customer,
+    };
   }
+
+  /** Create the given rows as tasks and drop them from the preview. */
+  function take(list: ImportRow[]) {
+    if (!rows || list.length === 0 || list.some((r) => !r.projectId)) return;
+    onImport(list.map((r, n) => toTodo(r, imported + n)), markToday);
+    const keys = new Set(list.map((r) => r.key));
+    setRows(rows.filter((r) => !keys.has(r.key)));
+    setImported(imported + list.length);
+  }
+
+  const pending = rows?.filter((r) => !r.rejected) ?? [];
+  const pendingMissing = pending.some((r) => !r.projectId);
 
   const label = (txt: string) => (
     <div style={{ fontSize: 11, letterSpacing: '.12em', textTransform: 'uppercase', color: C.greyFooter, fontWeight: 700, margin: '16px 0 8px' }}>{txt}</div>
+  );
+  const smallLabel = (txt: string) => (
+    <div style={{ fontSize: 10, letterSpacing: '.12em', textTransform: 'uppercase', color: C.greyFooter, fontWeight: 700, margin: '10px 0 5px' }}>{txt}</div>
   );
   const meta: CSSProperties = { fontSize: 10, fontWeight: 700, padding: '2px 6px', background: C.lt2, color: '#5E7184' };
   const warn: CSSProperties = { ...meta, background: '#FDEBDD', color: '#A4521A' };
@@ -2400,74 +2414,49 @@ function ImportSheet(props: {
           ) : (
             <>
               {label(`Vorschau${source ? ' · ' + source : ''}`)}
-              {rows.map((r, i) => {
+              {imported > 0 && (
+                <div style={{ background: '#2E8B3D', color: C.lt1, padding: '8px 10px', fontSize: 13, fontWeight: 700, marginBottom: 10 }}>
+                  ✓ {imported} Aufgabe{imported === 1 ? '' : 'n'} übernommen{markToday ? ' (für heute vorgemerkt)' : ''}
+                </div>
+              )}
+              <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13, color: C.dk1, marginBottom: 10 }}>
+                <input type="checkbox" checked={markToday} onChange={(e) => setMarkToday(e.target.checked)} style={{ width: 18, height: 18 }} />
+                ☀ Übernommene Aufgaben auch für heute vormerken
+              </label>
+
+              {rows.length === 0 && <div style={{ fontSize: 13, color: C.muted, padding: '6px 0 2px' }}>Alle Aufgaben sind bearbeitet.</div>}
+
+              {rows.map((r) => {
                 const c = r.c;
-                const set = (patch: Partial<ImportRow>) => setRows(rows.map((x, k) => (k === i ? { ...x, ...patch } : x)));
-                const proj = r.projectId ? projects.find((p) => p.id === r.projectId)?.name : null;
+                const set = (patch: Partial<ImportRow>) => setRows(rows.map((x) => (x.key === r.key ? { ...x, ...patch } : x)));
                 const setC = (patch: Partial<ImportCandidate>) => set({ c: { ...c, ...patch } });
                 // values the task will get (app defaults where the AI gave none)
                 const effUrgency = c.dueDate ? urgencyForDue(c.dueDate, today) : c.urgency ?? 4;
                 const effImportance = c.importance ?? 2;
-                const due = c.dueDate ? `📅 ${fmtDayShort(c.dueDate)} · ${URGENCY_LABELS[effUrgency]}` : URGENCY_LABELS[effUrgency];
-                const tags = [proj, due, IMPORTANCE_LABELS[effImportance], c.plannedMin ? `${c.plannedMin} min` : null, c.customer ? `Kunde: ${c.customer}` : null, c.activities.length ? `${c.activities.length} Aktivitäten` : null].filter((x): x is string => !!x);
+                const tags = [c.plannedMin ? `${c.plannedMin} min` : null, c.customer ? `Kunde: ${c.customer}` : null, c.activities.length ? `${c.activities.length} Aktivitäten` : null].filter((x): x is string => !!x);
+                const proj = r.projectId ? projects.find((p) => p.id === r.projectId)?.name : null;
                 return (
-                  <div key={i} style={{ border: '1px solid ' + (r.take ? '#D5DBDF' : '#EAEDEF'), background: r.take ? C.lt1 : C.lt2, padding: '9px 10px', marginBottom: 8 }}>
-                    <div style={{ fontSize: 14, fontWeight: 700, color: r.take ? C.dk1 : C.muted, textDecoration: r.take ? 'none' : 'line-through', overflowWrap: 'anywhere' }}>{c.title}</div>
-                    {!r.take && r.duplicate && <div style={{ marginTop: 4 }}><span style={warn}>gibt es schon als offene Aufgabe</span></div>}
-                    {r.take && (
+                  <div key={r.key} style={{ border: '1px solid ' + (r.rejected ? '#EAEDEF' : '#D5DBDF'), background: r.rejected ? C.lt2 : C.lt1, padding: '9px 10px', marginBottom: 8 }}>
+                    <div style={{ fontSize: 14, fontWeight: 700, color: r.rejected ? C.muted : C.dk1, textDecoration: r.rejected ? 'line-through' : 'none', overflowWrap: 'anywhere' }}>{c.title}</div>
+                    {r.rejected ? (
+                      r.duplicate && <div style={{ marginTop: 4 }}><span style={warn}>gibt es schon als offene Aufgabe</span></div>
+                    ) : (
                       <>
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 5 }}>
+                          {!r.unmatched && proj && <span style={meta}>{proj}</span>}
                           {tags.map((t) => (
                             <span key={t} style={meta}>{t}</span>
                           ))}
                           {r.duplicate && <span style={warn}>gibt es schon</span>}
-                          {!r.projectId && <span style={warn}>{c.projectName ? `Projekt „${c.projectName}“ unbekannt` : 'Projekt fehlt'}</span>}
+                          {r.unmatched && !r.projectId && <span style={warn}>{c.projectName ? `Projekt „${c.projectName}“ unbekannt` : 'Projekt fehlt'}</span>}
                         </div>
                         {c.note && <div style={{ fontSize: 12, color: '#5E7184', marginTop: 5, overflowWrap: 'anywhere' }}>{c.note}</div>}
-                        <button
-                          type="button"
-                          onClick={() => set({ editing: !r.editing })}
-                          aria-expanded={r.editing}
-                          style={{ marginTop: 6, padding: '4px 0', background: 'transparent', color: C.accent2, fontSize: 12, fontWeight: 700 }}
-                        >
-                          {r.editing ? '▴ Anpassen schließen' : '✎ Frist & Wichtigkeit anpassen'}
-                        </button>
-                        {r.editing && (
-                          <div style={{ borderTop: '1px solid #EAEDEF', marginTop: 4, paddingTop: 2 }}>
-                            <div style={{ fontSize: 10, letterSpacing: '.12em', textTransform: 'uppercase', color: C.greyFooter, fontWeight: 700, margin: '8px 0 5px' }}>Fällig am</div>
-                            <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                              <input
-                                type="date"
-                                value={c.dueDate ?? ''}
-                                onChange={(e) => setC({ dueDate: e.target.value || null })}
-                                aria-label={`Fällig am für ${c.title}`}
-                                style={{ flex: '1 1 auto', minWidth: 0, border: '1px solid #D5DBDF', padding: '7px 8px', fontSize: 16, color: C.dk1, background: C.lt2, fontFamily: 'inherit' }}
-                              />
-                              {c.dueDate && (
-                                <button type="button" onClick={() => setC({ dueDate: null })} style={{ flex: '0 0 auto', padding: '7px 8px', background: 'transparent', color: C.critical, fontSize: 12, fontWeight: 700 }}>Entfernen</button>
-                              )}
-                            </div>
-                            <div style={{ fontSize: 10, letterSpacing: '.12em', textTransform: 'uppercase', color: C.greyFooter, fontWeight: 700, margin: '10px 0 5px' }}>Fristigkeit</div>
-                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, opacity: c.dueDate ? 0.55 : 1, pointerEvents: c.dueDate ? 'none' : undefined }}>
-                              {URGENCY_ORDER.map((v) => (
-                                <TaskPill key={v} text={URGENCY_LABELS[v]} on={effUrgency === v} onClick={() => setC({ urgency: v })} />
-                              ))}
-                            </div>
-                            {c.dueDate && <div style={{ fontSize: 11, color: C.muted, marginTop: 4 }}>Wird aus dem Fälligkeitsdatum berechnet.</div>}
-                            <div style={{ fontSize: 10, letterSpacing: '.12em', textTransform: 'uppercase', color: C.greyFooter, fontWeight: 700, margin: '10px 0 5px' }}>Wichtigkeit</div>
-                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-                              {IMPORTANCE_LABELS.map((w, k) => (
-                                <TaskPill key={w} text={w} on={effImportance === k} onClick={() => setC({ importance: k })} />
-                              ))}
-                            </div>
-                          </div>
-                        )}
                         {r.unmatched && (
                           <select
                             value={r.projectId ?? ''}
                             onChange={(e) => set({ projectId: e.target.value || null })}
                             aria-label={`Projekt für ${c.title}`}
-                            style={{ width: '100%', marginTop: 6, border: '1px solid #E8772E', background: '#FFF7F0', padding: 6, fontSize: 14 }}
+                            style={{ width: '100%', marginTop: 6, border: '1px solid ' + (r.projectId ? '#D5DBDF' : '#E8772E'), background: r.projectId ? C.lt2 : '#FFF7F0', padding: 6, fontSize: 14, color: C.dk1 }}
                           >
                             <option value="">— Projekt wählen —</option>
                             {TASK_CATEGORIES.map((cat) => {
@@ -2482,36 +2471,75 @@ function ImportSheet(props: {
                             })}
                           </select>
                         )}
+
+                        {smallLabel('Fällig am')}
+                        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                          <input
+                            type="date"
+                            value={c.dueDate ?? ''}
+                            onChange={(e) => setC({ dueDate: e.target.value || null })}
+                            aria-label={`Fällig am für ${c.title}`}
+                            style={{ flex: '1 1 auto', minWidth: 0, border: '1px solid #D5DBDF', padding: '7px 8px', fontSize: 16, color: C.dk1, background: C.lt2, fontFamily: 'inherit' }}
+                          />
+                          {c.dueDate && (
+                            <button type="button" onClick={() => setC({ dueDate: null })} style={{ flex: '0 0 auto', padding: '7px 8px', background: 'transparent', color: C.critical, fontSize: 12, fontWeight: 700 }}>Entfernen</button>
+                          )}
+                        </div>
+                        {smallLabel('Fristigkeit')}
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, opacity: c.dueDate ? 0.55 : 1, pointerEvents: c.dueDate ? 'none' : undefined }}>
+                          {URGENCY_ORDER.map((v) => (
+                            <TaskPill key={v} text={URGENCY_LABELS[v]} on={effUrgency === v} onClick={() => setC({ urgency: v })} />
+                          ))}
+                        </div>
+                        {c.dueDate && <div style={{ fontSize: 11, color: C.muted, marginTop: 4 }}>Wird aus dem Fälligkeitsdatum berechnet.</div>}
+                        {smallLabel('Wichtigkeit')}
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                          {IMPORTANCE_LABELS.map((w, k) => (
+                            <TaskPill key={w} text={w} on={effImportance === k} onClick={() => setC({ importance: k })} />
+                          ))}
+                        </div>
                       </>
                     )}
-                    <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
-                      <button type="button" onClick={() => set({ take: true })} aria-pressed={r.take} style={{ flex: 1, padding: '7px 6px', fontSize: 12, fontWeight: 700, border: '1px solid #2E8B3D', background: r.take ? '#2E8B3D' : C.lt1, color: r.take ? C.lt1 : '#2E8B3D' }}>
-                        ✓ Übernehmen
-                      </button>
-                      <button type="button" onClick={() => set({ take: false })} aria-pressed={!r.take} style={{ flex: 1, padding: '7px 6px', fontSize: 12, fontWeight: 700, border: '1px solid ' + C.critical, background: r.take ? C.lt1 : C.critical, color: r.take ? C.critical : C.lt1 }}>
-                        ✕ Ablehnen
-                      </button>
+                    <div style={{ display: 'flex', gap: 6, marginTop: 10 }}>
+                      {r.rejected ? (
+                        <button type="button" onClick={() => set({ rejected: false })} style={{ flex: 1, padding: '7px 6px', fontSize: 12, fontWeight: 700, border: '1px solid #D5DBDF', background: C.lt1, color: C.dk1 }}>
+                          ↺ Doch prüfen
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => take([r])}
+                            disabled={!r.projectId}
+                            title={r.projectId ? 'Aufgabe anlegen' : 'Bitte zuerst ein Projekt wählen'}
+                            style={{ flex: 1, padding: '7px 6px', fontSize: 12, fontWeight: 700, border: '1px solid ' + (r.projectId ? '#2E8B3D' : '#C7CFD4'), background: r.projectId ? '#2E8B3D' : '#C7CFD4', color: C.lt1, cursor: r.projectId ? 'pointer' : 'not-allowed' }}
+                          >
+                            ✓ Übernehmen
+                          </button>
+                          <button type="button" onClick={() => set({ rejected: true })} style={{ flex: 1, padding: '7px 6px', fontSize: 12, fontWeight: 700, border: '1px solid ' + C.critical, background: C.lt1, color: C.critical }}>
+                            ✕ Ablehnen
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
                 );
               })}
 
-              <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13, color: C.dk1, marginTop: 6 }}>
-                <input type="checkbox" checked={markToday} onChange={(e) => setMarkToday(e.target.checked)} style={{ width: 18, height: 18 }} />
-                ☀ Übernommene Aufgaben auch für heute vormerken
-              </label>
-              {missingProject && <div style={{ fontSize: 12, color: C.critical, fontWeight: 700, marginTop: 8 }}>Bitte für jede übernommene Aufgabe ein Projekt wählen.</div>}
+              {pendingMissing && pending.length > 1 && <div style={{ fontSize: 12, color: C.critical, fontWeight: 700, marginTop: 4 }}>Für „Alle übernehmen“ braucht jede Aufgabe ein Projekt.</div>}
 
-              <div style={{ display: 'flex', gap: 10, marginTop: 16 }}>
-                <button type="button" onClick={() => setRows(null)} style={{ flex: 1, padding: 13, background: C.lt2, color: C.dk1, fontSize: 14, fontWeight: 700 }}>← Zurück</button>
-                <button
-                  type="button"
-                  onClick={doImport}
-                  disabled={taken.length === 0 || missingProject}
-                  style={{ flex: 2, padding: 13, background: taken.length === 0 || missingProject ? '#C7CFD4' : C.accent1, color: C.lt1, fontSize: 14, fontWeight: 700 }}
-                >
-                  {taken.length} Aufgabe{taken.length === 1 ? '' : 'n'} übernehmen
-                </button>
+              <div style={{ display: 'flex', gap: 10, marginTop: 14 }}>
+                <button type="button" onClick={onClose} style={{ flex: 1, padding: 13, background: C.lt2, color: C.dk1, fontSize: 14, fontWeight: 700 }}>Fertig</button>
+                {pending.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => take(pending)}
+                    disabled={pendingMissing}
+                    style={{ flex: 2, padding: 13, background: pendingMissing ? '#C7CFD4' : C.accent1, color: C.lt1, fontSize: 14, fontWeight: 700 }}
+                  >
+                    Alle {pending.length} übernehmen
+                  </button>
+                )}
               </div>
             </>
           )}
