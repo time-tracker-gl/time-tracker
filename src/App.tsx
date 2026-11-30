@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent, type CSSProperties } from 'react';
+import { Fragment, useEffect, useRef, useState, type ChangeEvent, type CSSProperties } from 'react';
 import type { Gap, GoalPref, Initiative, Priority, Project, ReportPeriod, Segment, Tab, TileLayout, Todo, TodoCategory, TodoLogEntry } from './types';
 import { C, PALETTE } from './theme';
 import { fmtClock, fmtDur, nowMinutes } from './lib/time';
@@ -579,6 +579,7 @@ export default function App() {
   const isReport = s.tab === 'report';
   const isTasks = s.tab === 'tasks';
   const isHeute = s.tab === 'heute';
+  const isMatrix = s.tab === 'matrix';
   const isAdmin = s.tab === 'admin';
   const today = new Date();
   const dateText = today.toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'long' });
@@ -679,6 +680,15 @@ export default function App() {
               onEdit={(t) => setTodoSheet(t)}
               onToggleToday={toggleToday}
               onReorder={reorderToday}
+              onComplete={requestComplete}
+            />
+          )}
+
+          {isMatrix && (
+            <MatrixView
+              state={s}
+              onEdit={(t) => setTodoSheet(t)}
+              onToggleToday={toggleToday}
               onComplete={requestComplete}
             />
           )}
@@ -1026,10 +1036,19 @@ function BottomNav({ tab, onSelect }: { tab: Tab; onSelect: (t: Tab) => void }) 
       <path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2" />
     </svg>
   );
+  const gridIcon = (
+    <svg width={19} height={19} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" style={{ display: 'block' }}>
+      <rect x="3" y="3" width="7" height="7" />
+      <rect x="14" y="3" width="7" height="7" />
+      <rect x="3" y="14" width="7" height="7" />
+      <rect x="14" y="14" width="7" height="7" />
+    </svg>
+  );
   // [tab, label ('' = icon only), icon, accent colour (null = default blue)]
   const items: [Tab, string, React.ReactNode, string | null][] = [
     ['heute', 'Heute', SunIcon({ size: 19 }), null],
     ['tasks', 'Tasks', checklist, null],
+    ['matrix', 'Matrix', gridIcon, null],
     ['report', 'Reporting', '▥', null],
     ['admin', 'Admin', wrench, null],
   ];
@@ -1269,6 +1288,181 @@ function TaskTable(props: {
         ))}
       </tbody>
     </table>
+  );
+}
+
+/* ======================= MATRIX ======================= */
+/** Background of a matrix cell: red (most urgent & important) … green (least),
+ *  driven by the same priority score as the task list (urgency rank + importance). */
+function matrixCellColor(urgency: number, importance: number): string {
+  const max = URGENCY_ORDER.length - 1 + IMPORTANCE_LABELS.length - 1;
+  const score = (urgencyRank(urgency) + importance) / max; // 0 = red … 1 = green
+  return `hsl(${Math.round(score * 120)}, 70%, 84%)`;
+}
+const CATEGORY_DOT: Record<TodoCategory, string> = { projekt: '#2B5FAE', akquise: '#19B3C6', intern: '#7B3FB8' };
+
+/** Visual aid: open tasks laid out by Fristigkeit (x, später → sofort) and
+ *  Wichtigkeit (y, very high on top). Each cell shows how many tasks sit there;
+ *  tapping it lists them below (several tasks often share a cell). */
+function MatrixView(props: {
+  state: AppState;
+  onEdit: (t: Todo) => void;
+  onToggleToday: (id: string) => void;
+  onComplete: (id: string) => void;
+}) {
+  const { state: s, onEdit, onToggleToday, onComplete } = props;
+  const [cat, setCat] = useState<'alle' | TodoCategory>('alle');
+  const [query, setQuery] = useState('');
+  const [sel, setSel] = useState<{ u: number; w: number } | null>(null);
+  const today = localISODate();
+  const q = query.trim().toLowerCase();
+  const columns = URGENCY_ORDER.slice().reverse(); // left = später … right = sofort
+
+  const projectName = (t: Todo) => (t.projectId ? s.projects.find((p) => p.id === t.projectId)?.name ?? '' : '');
+  const inCat = s.todos.filter((t) => !t.archived && (cat === 'alle' || safeCategory(t.category) === cat));
+  const matches = (t: Todo) => q === '' || (t.title + ' ' + projectName(t)).toLowerCase().includes(q);
+  const visible = inCat.filter(matches);
+  // the urgency id of a task, folded to a known option so every task lands in a column
+  const uOf = (t: Todo) => URGENCY_ORDER[urgencyRank(t.urgency)];
+  const wOf = (t: Todo) => Math.min(Math.max(t.importance, 0), IMPORTANCE_LABELS.length - 1);
+  const byPlanned = (a: Todo, b: Todo) => a.plannedMin - b.plannedMin || a.title.localeCompare(b.title, 'de');
+
+  const list = sel
+    ? visible.filter((t) => uOf(t) === sel.u && wOf(t) === sel.w).sort(byPlanned)
+    : q !== ''
+      ? visible.slice().sort((a, b) => urgencyRank(a.urgency) + a.importance - (urgencyRank(b.urgency) + b.importance) || byPlanned(a, b))
+      : null;
+  const listTitle = sel ? `Frist „${URGENCY_LABELS[sel.u]}“ · Wichtigkeit „${IMPORTANCE_LABELS[sel.w]}“` : 'Suchtreffer';
+
+  const axisLabel: CSSProperties = { fontSize: 10, color: '#5E7184', lineHeight: 1.1 };
+
+  return (
+    <section style={{ padding: '18px 14px 36px' }}>
+      <div style={{ padding: '0 6px', marginBottom: 12 }}>
+        <div style={{ fontSize: 11, letterSpacing: '.14em', textTransform: 'uppercase', color: C.greyFooter, fontWeight: 700 }}>Matrix</div>
+        <div style={{ fontSize: 13, color: C.greyFooter, marginTop: 3 }}>Fristigkeit × Wichtigkeit · Feld antippen</div>
+      </div>
+
+      <input
+        type="search"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        placeholder="Aufgaben suchen …"
+        aria-label="Aufgaben suchen"
+        style={{ width: '100%', border: '1px solid #D5DBDF', background: C.lt2, padding: '9px 10px', fontSize: 16, color: C.dk1, outline: 'none' }}
+      />
+      <div style={{ display: 'flex', border: '1px solid #D5DBDF', background: C.lt2, overflow: 'hidden', margin: '8px 0 14px' }}>
+        {([['alle', 'Alle'], ['projekt', 'Projekt'], ['akquise', 'Akquise'], ['intern', 'Intern']] as const).map(([k, lbl]) => (
+          <button key={k} type="button" onClick={() => setCat(k)} style={{ flex: '1 1 auto', padding: '8px 3px', fontSize: 12, fontWeight: 700, textAlign: 'center', color: cat === k ? C.lt1 : '#5E7184', background: cat === k ? C.accent1 : 'transparent' }}>
+            {lbl}
+          </button>
+        ))}
+      </div>
+
+      <div style={{ fontSize: 10, letterSpacing: '.12em', textTransform: 'uppercase', color: C.accent1, fontWeight: 700, margin: '0 0 4px 46px', display: 'flex', justifyContent: 'space-between' }}>
+        <span>← später</span>
+        <span>Fristigkeit</span>
+        <span>dringender →</span>
+      </div>
+      <div style={{ display: 'grid', gridTemplateColumns: `44px repeat(${columns.length}, minmax(0, 1fr))`, gap: 2 }}>
+        {IMPORTANCE_LABELS.map((wLabel, w) => (
+          <Fragment key={w}>
+            <div style={{ ...axisLabel, display: 'flex', alignItems: 'center', justifyContent: 'flex-end', textAlign: 'right', paddingRight: 4 }}>{wLabel}</div>
+            {columns.map((u) => {
+              const all = inCat.filter((t) => uOf(t) === u && wOf(t) === w);
+              const hits = all.filter(matches);
+              const n = q === '' ? all.length : hits.length;
+              const on = !!sel && sel.u === u && sel.w === w;
+              const cats = TASK_CATEGORIES.filter((c) => all.some((t) => safeCategory(t.category) === c));
+              return (
+                <button
+                  key={u}
+                  type="button"
+                  onClick={() => setSel(on ? null : { u, w })}
+                  aria-label={`Frist ${URGENCY_LABELS[u]}, Wichtigkeit ${wLabel}: ${n} Aufgabe${n === 1 ? '' : 'n'}`}
+                  aria-pressed={on}
+                  style={{
+                    position: 'relative',
+                    aspectRatio: '1',
+                    padding: 0,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    background: matrixCellColor(u, w),
+                    outline: on ? '3px solid ' + C.accent1 : 'none',
+                    outlineOffset: -1,
+                    zIndex: on ? 1 : 0,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {all.length > 0 && (
+                    <>
+                      <span style={{ minWidth: 24, height: 24, padding: '0 6px', borderRadius: 12, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, fontWeight: 700, background: n > 0 ? C.dk1 : 'rgba(255,255,255,.7)', color: n > 0 ? C.lt1 : C.muted }}>
+                        {n}
+                      </span>
+                      <span style={{ position: 'absolute', bottom: 3, left: 0, right: 0, display: 'flex', justifyContent: 'center', gap: 2 }}>
+                        {cats.map((c) => (
+                          <span key={c} style={{ width: 5, height: 5, borderRadius: '50%', background: CATEGORY_DOT[c] }} />
+                        ))}
+                      </span>
+                    </>
+                  )}
+                </button>
+              );
+            })}
+          </Fragment>
+        ))}
+        <div />
+        {columns.map((u) => (
+          <div key={u} style={{ ...axisLabel, textAlign: 'center', paddingTop: 4, overflowWrap: 'anywhere' }}>{URGENCY_LABELS[u]}</div>
+        ))}
+      </div>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, fontSize: 11, color: '#5E7184', marginTop: 10 }}>
+        {TASK_CATEGORIES.map((c) => (
+          <span key={c} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <span style={{ width: 8, height: 8, borderRadius: '50%', background: CATEGORY_DOT[c] }} />
+            {CATEGORY_LABELS[c]}
+          </span>
+        ))}
+        <span>Farbe: rot = dringend &amp; wichtig … grün = weder noch</span>
+      </div>
+
+      {list === null ? (
+        <div style={{ fontSize: 11, color: C.muted, marginTop: 14 }}>Tippe auf ein Feld, um dessen Aufgaben zu sehen.</div>
+      ) : (
+        <div style={{ marginTop: 14, borderTop: '2px solid ' + C.accent1 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 0 4px' }}>
+            <span style={{ fontSize: 13, fontWeight: 700, color: C.accent1 }}>{listTitle} ({list.length})</span>
+            {sel && (
+              <button type="button" onClick={() => setSel(null)} aria-label="Auswahl schließen" style={{ width: 30, height: 30, background: 'transparent', color: C.muted, fontSize: 15 }}>✕</button>
+            )}
+          </div>
+          {list.length === 0 ? (
+            <div style={{ fontSize: 12, color: C.muted, padding: '4px 0' }}>Keine Aufgaben.</div>
+          ) : (
+            list.map((t) => {
+              const pname = projectName(t);
+              const info = [CATEGORY_LABELS[safeCategory(t.category)], ...(pname ? [pname] : []), ...(sel ? [] : [`${URGENCY_LABELS[uOf(t)]} / ${IMPORTANCE_LABELS[wOf(t)]}`])];
+              return (
+                <div
+                  key={t.id}
+                  onClick={() => onEdit(t)}
+                  style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '9px 0', borderBottom: '1px solid #EAEDEF', cursor: 'pointer', background: t.zug ? ZUG_ROW_BG : undefined }}
+                >
+                  <div style={{ flex: '1 1 auto', minWidth: 0, fontSize: 14, fontWeight: 700, color: C.dk1, lineHeight: 1.3 }}>
+                    <div style={{ fontSize: 10, fontWeight: 500, color: C.muted, marginBottom: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{info.join(' · ')}</div>
+                    {t.title || <span style={{ color: C.muted, fontWeight: 500 }}>(ohne Titel)</span>}
+                  </div>
+                  <div style={{ flex: '0 0 auto', fontSize: 12, color: '#5E7184', fontVariantNumeric: 'tabular-nums' }}>{fmtDur(t.plannedMin)}</div>
+                  <TaskTodayButton on={t.todayDay === today} onToggle={() => onToggleToday(t.id)} />
+                  <TaskDoneButton todo={t} onComplete={onComplete} />
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
+    </section>
   );
 }
 

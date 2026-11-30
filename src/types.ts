@@ -48,7 +48,7 @@ export interface DaySegment extends Segment {
 }
 
 /** Bottom-nav entries. */
-export type Tab = 'heute' | 'tasks' | 'report' | 'admin';
+export type Tab = 'heute' | 'tasks' | 'matrix' | 'report' | 'admin';
 
 /** Priority of a 2026 goal or initiative; drives sorting and filtering in the
  *  goals tab. */
