@@ -1,5 +1,5 @@
 import { supabase } from './supabase';
-import type { ChecklistItem, DaySegment, GoalPref, Initiative, Priority, Project, Segment, Todo, TodoCategory, TodoLogEntry } from '../types';
+import type { ApiToken, ChecklistItem, InboxItem, DaySegment, GoalPref, Initiative, Priority, Project, Segment, Todo, TodoCategory, TodoLogEntry } from '../types';
 
 /** Fold an unknown stored value to a known priority (default medium). */
 function safePriority(p: unknown): Priority {
@@ -331,4 +331,74 @@ export async function syncTodos(todos: Todo[]): Promise<void> {
     }
     if (error) throw error;
   }
+}
+
+/* ---------- AI-Import (ai_inbox) ---------- */
+
+interface DbInbox {
+  id: string;
+  source?: string | null;
+  quelle?: string | null;
+  payload: unknown;
+  created_at: string;
+}
+
+export async function loadInbox(): Promise<InboxItem[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase.from('ai_inbox').select('*').order('created_at', { ascending: true });
+  if (error) throw error;
+  return (data as DbInbox[]).map((r) => ({ id: r.id, source: r.source ?? '', quelle: r.quelle ?? '', payload: r.payload, createdAt: r.created_at }));
+}
+
+export async function insertInbox(items: InboxItem[]): Promise<void> {
+  if (!supabase || items.length === 0) return;
+  const { error } = await supabase
+    .from('ai_inbox')
+    .insert(items.map((i) => ({ id: i.id, source: i.source, quelle: i.quelle, payload: i.payload })));
+  if (error) throw error;
+}
+
+export async function deleteInbox(ids: string[]): Promise<void> {
+  if (!supabase || ids.length === 0) return;
+  const { error } = await supabase.from('ai_inbox').delete().in('id', ids);
+  if (error) throw error;
+}
+
+/* ---------- meinGPT access keys (api_tokens) ---------- */
+
+interface DbToken {
+  id: string;
+  name: string;
+  token_hint?: string | null;
+  created_at: string;
+  last_used_at?: string | null;
+}
+
+export async function loadTokens(): Promise<ApiToken[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase
+    .from('api_tokens')
+    .select('id, name, token_hint, created_at, last_used_at')
+    .order('created_at', { ascending: false });
+  if (error) throw error;
+  return (data as DbToken[]).map((t) => ({ id: t.id, name: t.name, hint: t.token_hint ?? '', createdAt: t.created_at, lastUsedAt: t.last_used_at ?? null }));
+}
+
+/** Create a new random key; only its SHA-256 hash is stored. Returns the key
+ *  itself once, for the user to copy into meinGPT. */
+export async function createToken(name: string): Promise<string> {
+  if (!supabase) throw new Error('Keine Datenbankverbindung.');
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  const key = 'tp_' + Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key));
+  const hash = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+  const { error } = await supabase.from('api_tokens').insert({ name, token_hash: hash, token_hint: key.slice(0, 7) });
+  if (error) throw error;
+  return key;
+}
+
+export async function deleteToken(id: string): Promise<void> {
+  if (!supabase) return;
+  const { error } = await supabase.from('api_tokens').delete().eq('id', id);
+  if (error) throw error;
 }

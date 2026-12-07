@@ -6,6 +6,9 @@ const key = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined) || SU
 
 /** True when real Supabase credentials are present. When false the app runs in
  *  local-only mode (localStorage) so it keeps working without a backend. */
+/** Base URL of the Supabase project (used to show the meinGPT server address). */
+export const supabaseUrl = url;
+
 export const isSupabaseConfigured = Boolean(url && key && !url.includes('YOUR-') && !key.includes('YOUR-'));
 
 export const supabase: SupabaseClient | null = isSupabaseConfigured
