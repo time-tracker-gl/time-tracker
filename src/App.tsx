@@ -1,13 +1,19 @@
 import { Fragment, useEffect, useRef, useState, type ChangeEvent, type CSSProperties } from 'react';
-import type { ChecklistItem, Gap, GoalPref, Initiative, Priority, Project, ReportPeriod, Segment, Tab, TileLayout, Todo, TodoCategory, TodoLogEntry } from './types';
+import type { ApiToken, ChecklistItem, Gap, InboxItem, GoalPref, Initiative, Priority, Project, ReportPeriod, Segment, Tab, TileLayout, Todo, TodoCategory, TodoLogEntry } from './types';
 import { C, PALETTE } from './theme';
 import { fmtClock, fmtDur, nowMinutes } from './lib/time';
 import { periodRange } from './lib/aggregate';
-import { isSupabaseConfigured, supabase } from './lib/supabase';
-import { parseImport, type ImportCandidate } from './lib/importTasks';
+import { isSupabaseConfigured, supabase, supabaseUrl } from './lib/supabase';
+import { candidateFromRaw, candidateToPayload, parseImport, type ImportCandidate } from './lib/importTasks';
 import { Login } from './components/Login';
 import { SetPassword } from './components/SetPassword';
 import {
+  createToken,
+  deleteInbox,
+  deleteToken,
+  insertInbox,
+  loadInbox,
+  loadTokens,
   loadGoalPrefs,
   loadInitiatives,
   loadProjects,
@@ -120,6 +126,8 @@ const SEED_SEGMENTS: Segment[] = [
 ];
 
 const STORAGE_KEY = 'rpc-zeiterfassung-v1';
+/** Local-mode storage of the AI-Import inbox. */
+const INBOX_STORAGE_KEY = 'rpc-zeiterfassung-inbox-v1';
 /** Chosen Daily-Tasks display mode (categories vs. one priority list). */
 const TASK_LIST_MODE_KEY = 'rpc-zeiterfassung-tasklist-mode-v1';
 
@@ -225,9 +233,16 @@ export default function App() {
 
   // Daily-Tasks editor sheet: null = closed, 'new' = create, Todo = edit.
   const [todoSheet, setTodoSheet] = useState<Todo | 'new' | null>(null);
-  // task import from an external AI (transcript): sheet open + last result notice
-  const [importOpen, setImportOpen] = useState(false);
-  const [importNotice, setImportNotice] = useState<string | null>(null);
+  // AI-Import: tasks proposed by an AI (meinGPT via MCP or pasted JSON) that
+  // wait for review. Kept outside AppState – synced row by row (table ai_inbox).
+  const [inbox, setInbox] = useState<InboxItem[]>(() => {
+    if (isSupabaseConfigured) return [];
+    try {
+      return JSON.parse(localStorage.getItem(INBOX_STORAGE_KEY) ?? '[]') as InboxItem[];
+    } catch {
+      return [];
+    }
+  });
   // pending confirmation dialog (e.g. before archiving a task / completing a booking)
   const [confirm, setConfirm] = useState<{ message: string; confirmLabel: string; onConfirm: () => void } | null>(null);
 
@@ -396,6 +411,30 @@ export default function App() {
   }
   reloadRef.current = reloadFromCloud;
 
+  /** Fetch the AI-Import inbox (best effort: the table may not exist yet). */
+  async function reloadInbox() {
+    if (!isSupabaseConfigured || !supabase || !userEmail) return;
+    try {
+      setInbox(await loadInbox());
+    } catch (e) {
+      console.error('Supabase ai_inbox load failed (run schema.sql?)', e);
+    }
+  }
+  const reloadInboxRef = useRef<() => void>(() => {});
+  reloadInboxRef.current = reloadInbox;
+  useEffect(() => {
+    if (dataLoaded) reloadInboxRef.current();
+  }, [dataLoaded, userEmail]);
+  // local mode: keep the inbox in localStorage
+  useEffect(() => {
+    if (isSupabaseConfigured) return;
+    try {
+      localStorage.setItem(INBOX_STORAGE_KEY, JSON.stringify(inbox));
+    } catch {
+      /* ignore */
+    }
+  }, [inbox]);
+
   // Realtime: refresh as soon as any of this user's rows change on another device.
   useEffect(() => {
     if (!isSupabaseConfigured || !supabase || !userEmail || !dataLoaded) return;
@@ -417,6 +456,7 @@ export default function App() {
         .on('postgres_changes', { event: '*', schema: 'public', table: 'segments', filter: `user_id=eq.${uid}` }, schedule)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'initiatives', filter: `user_id=eq.${uid}` }, schedule)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'goal_prefs', filter: `user_id=eq.${uid}` }, schedule)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'ai_inbox', filter: `user_id=eq.${uid}` }, () => reloadInboxRef.current())
         .subscribe();
     })();
     return () => {
@@ -429,8 +469,8 @@ export default function App() {
   // Fallback: also refresh when the app regains focus / becomes visible.
   useEffect(() => {
     if (!isSupabaseConfigured) return;
-    const onFocus = () => reloadRef.current();
-    const onVisible = () => { if (document.visibilityState === 'visible') reloadRef.current(); };
+    const onFocus = () => { reloadRef.current(); reloadInboxRef.current(); };
+    const onVisible = () => { if (document.visibilityState === 'visible') { reloadRef.current(); reloadInboxRef.current(); } };
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVisible);
     return () => {
@@ -606,6 +646,30 @@ export default function App() {
     setState((s) => ({ todos: s.todos.map((t) => (t.id === id ? { ...t, archived: true, completedAt: localISODate(), todayDay: null, todaySort: null, focusedAt: null } : t)) }));
   }
 
+  // ---------- AI-Import ----------
+  /** Add proposed tasks (e.g. from pasted JSON) to the inbox. */
+  function addToInbox(items: InboxItem[]) {
+    setInbox((cur) => cur.concat(items));
+    insertInbox(items).catch((e) => console.error('Supabase ai_inbox insert failed (run schema.sql?)', e));
+  }
+  /** Drop items from the inbox (after "Übernehmen" or "Ablehnen"). */
+  function removeFromInbox(ids: string[]) {
+    const set = new Set(ids);
+    setInbox((cur) => cur.filter((i) => !set.has(i.id)));
+    deleteInbox(ids).catch((e) => console.error('Supabase ai_inbox delete failed', e));
+  }
+  /** "Übernehmen": create the reviewed tasks and remove them from the inbox. */
+  function takeFromInbox(entries: { inboxId: string; todo: Todo }[], markToday: boolean) {
+    const day = localISODate();
+    setState((st) => {
+      const sorts = st.todos.filter((x) => x.todayDay === day && !x.archived).map((x) => x.todaySort ?? 0);
+      let next = sorts.length ? Math.max(...sorts) + 1 : 0;
+      const added = entries.map((e) => (markToday ? { ...e.todo, todayDay: day, todaySort: next++ } : e.todo));
+      return { todos: st.todos.concat(added) };
+    });
+    removeFromInbox(entries.map((e) => e.inboxId));
+  }
+
   // ---------- heute ----------
   /** Mark / unmark a task for today; newly marked tasks go to the end of the
    *  Heute list. Markers of past days count as unmarked (list empties at midnight). */
@@ -672,6 +736,7 @@ export default function App() {
   const isTasks = s.tab === 'tasks';
   const isHeute = s.tab === 'heute';
   const isMatrix = s.tab === 'matrix';
+  const isAiImport = s.tab === 'aiimport';
   const isFokus = s.tab === 'fokus';
   const isAdmin = s.tab === 'admin';
   const today = new Date();
@@ -767,6 +832,17 @@ export default function App() {
             />
           )}
 
+          {isAiImport && (
+            <AIImportView
+              projects={s.projects}
+              todos={s.todos}
+              inbox={inbox}
+              onAdd={addToInbox}
+              onTake={takeFromInbox}
+              onReject={(id) => removeFromInbox([id])}
+            />
+          )}
+
           {isHeute && (
             <TodayView
               state={s}
@@ -805,9 +881,6 @@ export default function App() {
             <DailyTasksView
               state={s}
               onAdd={() => setTodoSheet('new')}
-              onImport={() => setImportOpen(true)}
-              notice={importNotice}
-              onDismissNotice={() => setImportNotice(null)}
               onEdit={(t) => setTodoSheet(t)}
               onToggleToday={toggleToday}
               onComplete={requestComplete}
@@ -828,7 +901,7 @@ export default function App() {
         </main>
 
         {/* Bottom nav */}
-        <BottomNav tab={s.tab} onSelect={(t) => setState({ tab: t })} focusActive={!!focusTodo} />
+        <BottomNav tab={s.tab} onSelect={(t) => setState({ tab: t })} focusActive={!!focusTodo} inboxCount={inbox.filter((i) => candidateFromRaw(i.payload, IMPORT_LABELS)).length} />
 
         {/* Daily-Task editor */}
         {todoSheet && (
@@ -846,27 +919,6 @@ export default function App() {
             }}
             isFocused={todoSheet !== 'new' && focusTodo?.id === todoSheet.id}
             onClose={() => setTodoSheet(null)}
-          />
-        )}
-
-        {/* Task import (from an external AI) */}
-        {importOpen && (
-          <ImportSheet
-            projects={s.projects}
-            todos={s.todos}
-            onImport={(todos, markToday) => {
-              const day = localISODate();
-              setState((st) => {
-                const sorts = st.todos.filter((x) => x.todayDay === day && !x.archived).map((x) => x.todaySort ?? 0);
-                let next = sorts.length ? Math.max(...sorts) + 1 : 0;
-                const added = markToday ? todos.map((t) => ({ ...t, todayDay: day, todaySort: next++ })) : todos;
-                return { todos: st.todos.concat(added) };
-              });
-            }}
-            onClose={(n) => {
-              if (n > 0) setImportNotice(`✓ ${n} Aufgabe${n === 1 ? '' : 'n'} übernommen`);
-              setImportOpen(false);
-            }}
           />
         )}
 
@@ -1124,6 +1176,8 @@ function AdminView(props: {
 
       {(['projekt', 'akquise', 'intern'] as TodoCategory[]).map((c) => section(c))}
 
+      {accountEmail && <MeinGptSection />}
+
       {accountEmail && (
         <div style={{ marginTop: 26, borderTop: '1px solid #EAEDEF', paddingTop: 16, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
           <div style={{ minWidth: 0 }}>
@@ -1140,6 +1194,131 @@ function AdminView(props: {
         </div>
       )}
     </section>
+  );
+}
+
+/* ======================= MEINGPT-VERBINDUNG ======================= */
+/** Admin section: personal keys for the meinGPT MCP server. A new key is shown
+ *  exactly once; the database keeps only its hash. Deleting a key ("Sperren")
+ *  cuts meinGPT off immediately. */
+function MeinGptSection() {
+  const [tokens, setTokens] = useState<ApiToken[] | null>(null);
+  const [newKey, setNewKey] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState<'key' | 'url' | null>(null);
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+  const serverUrl = `${supabaseUrl.replace(/\/+$/, '')}/functions/v1/taskplanner-mcp`;
+
+  async function refresh() {
+    try {
+      setTokens(await loadTokens());
+      setError(null);
+    } catch {
+      setTokens([]);
+      setError('Schlüssel konnten nicht geladen werden (SQL-Skript ausgeführt?).');
+    }
+  }
+  useEffect(() => {
+    refresh();
+  }, []);
+
+  async function generate() {
+    setBusy(true);
+    try {
+      setNewKey(await createToken('meinGPT'));
+      setError(null);
+      await refresh();
+    } catch {
+      setError('Schlüssel konnte nicht erzeugt werden (SQL-Skript ausgeführt?).');
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function revoke(id: string) {
+    setConfirmId(null);
+    try {
+      await deleteToken(id);
+      await refresh();
+    } catch {
+      setError('Schlüssel konnte nicht gesperrt werden.');
+    }
+  }
+  async function copy(text: string, what: 'key' | 'url') {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(what);
+    } catch {
+      setCopied(null);
+    }
+  }
+  const fmt = (iso: string) => new Date(iso).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const mono: CSSProperties = { display: 'block', fontFamily: 'ui-monospace, monospace', fontSize: 12, background: C.lt1, border: '1px solid #E1E5E8', padding: '6px 8px', wordBreak: 'break-all', userSelect: 'all', WebkitUserSelect: 'all' };
+
+  return (
+    <div style={{ marginTop: 26, borderTop: '1px solid #EAEDEF', paddingTop: 16 }}>
+      <div style={{ fontSize: 11, letterSpacing: '.14em', textTransform: 'uppercase', color: C.greyFooter, fontWeight: 700, marginBottom: 4 }}>Verbindung zu meinGPT</div>
+      <p style={{ fontSize: 12, lineHeight: 1.5, color: C.greyFooter, margin: '0 0 10px' }}>
+        Erzeuge einen Schlüssel und trage ihn zusammen mit der Server-Adresse in meinGPT ein. meinGPT kann dann deine Aufgaben lesen und neue vorschlagen (sie landen im Reiter „AI-Import“). Der Schlüssel wird nur einmal angezeigt.
+      </p>
+
+      <div style={{ fontSize: 12, fontWeight: 700, color: C.dk1, marginBottom: 4 }}>Server-Adresse</div>
+      <code style={mono}>{serverUrl}</code>
+      <button type="button" onClick={() => copy(serverUrl, 'url')} style={{ marginTop: 6, padding: '6px 10px', background: C.lt2, color: C.accent1, fontSize: 12, fontWeight: 700 }}>
+        {copied === 'url' ? '✓ Kopiert' : '⧉ Adresse kopieren'}
+      </button>
+
+      <div style={{ marginTop: 14 }}>
+        <button type="button" onClick={generate} disabled={busy} style={{ padding: '9px 14px', background: busy ? '#C7CFD4' : C.accent1, color: C.lt1, fontSize: 12, fontWeight: 700 }}>
+          {busy ? 'Erzeuge …' : '+ Neuen Schlüssel erzeugen'}
+        </button>
+      </div>
+      {newKey && (
+        <div style={{ marginTop: 10, background: '#FFF8E6', border: '1px solid #E8B81E', padding: 10 }}>
+          <div style={{ fontSize: 12, fontWeight: 700, color: C.dk1, marginBottom: 6 }}>Neuer Schlüssel – jetzt kopieren, er wird nicht wieder angezeigt:</div>
+          <code style={mono}>{newKey}</code>
+          <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+            <button type="button" onClick={() => copy(newKey, 'key')} style={{ padding: '6px 10px', background: C.lt1, border: '1px solid ' + C.accent1, color: C.accent1, fontSize: 12, fontWeight: 700 }}>
+              {copied === 'key' ? '✓ Kopiert' : '⧉ Schlüssel kopieren'}
+            </button>
+            <button type="button" onClick={() => { setNewKey(null); setCopied(null); }} style={{ padding: '6px 10px', background: 'transparent', color: C.greyFooter, fontSize: 12, fontWeight: 700 }}>
+              Ausblenden
+            </button>
+          </div>
+        </div>
+      )}
+      {error && <div style={{ fontSize: 12, color: C.critical, fontWeight: 700, marginTop: 8 }}>{error}</div>}
+
+      <div style={{ fontSize: 10, letterSpacing: '.1em', textTransform: 'uppercase', color: C.greyFooter, fontWeight: 700, margin: '14px 0 4px' }}>Aktive Schlüssel</div>
+      {tokens === null ? (
+        <div style={{ fontSize: 12, color: C.muted }}>Lädt …</div>
+      ) : tokens.length === 0 ? (
+        <div style={{ fontSize: 12, color: C.muted }}>Keine aktiven Schlüssel.</div>
+      ) : (
+        tokens.map((t) => (
+          <div key={t.id} style={{ padding: '8px 0', borderBottom: '1px solid #EAEDEF' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 13, fontWeight: 700, color: C.dk1 }}>{t.name} <span style={{ fontWeight: 500, color: C.muted, fontFamily: 'ui-monospace, monospace', fontSize: 11 }}>{t.hint}…</span></div>
+                <div style={{ fontSize: 11, color: C.muted }}>erstellt {fmt(t.createdAt)} · zuletzt genutzt {t.lastUsedAt ? fmt(t.lastUsedAt) : 'noch nie'}</div>
+              </div>
+              <button type="button" onClick={() => setConfirmId(t.id)} style={{ flex: '0 0 auto', padding: '6px 10px', border: '1px solid ' + C.critical, background: C.lt1, color: C.critical, fontSize: 12, fontWeight: 700 }}>
+                Sperren
+              </button>
+            </div>
+            {confirmId === t.id && (
+              <div style={{ marginTop: 8, padding: '10px 11px', background: '#FBE9F0', border: '1px solid ' + C.critical }}>
+                <div style={{ fontSize: 13, color: C.dk1, marginBottom: 8 }}>Schlüssel sperren? meinGPT hat damit sofort keinen Zugriff mehr.</div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button type="button" onClick={() => setConfirmId(null)} style={{ flex: 1, padding: 9, background: C.lt2, color: C.dk1, fontSize: 13, fontWeight: 700 }}>Abbrechen</button>
+                  <button type="button" onClick={() => revoke(t.id)} style={{ flex: 1, padding: 9, background: C.critical, color: C.lt1, fontSize: 13, fontWeight: 700 }}>Sperren</button>
+                </div>
+              </div>
+            )}
+          </div>
+        ))
+      )}
+    </div>
   );
 }
 
@@ -1162,7 +1341,7 @@ function LoadingScreen({ text }: { text: string }) {
 }
 
 /* ======================= BOTTOM NAV ======================= */
-function BottomNav({ tab, onSelect, focusActive }: { tab: Tab; onSelect: (t: Tab) => void; focusActive: boolean }) {
+function BottomNav({ tab, onSelect, focusActive, inboxCount }: { tab: Tab; onSelect: (t: Tab) => void; focusActive: boolean; inboxCount: number }) {
   const wrench = (
     <svg width={19} height={19} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" style={{ display: 'block' }}>
       <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
@@ -1171,6 +1350,12 @@ function BottomNav({ tab, onSelect, focusActive }: { tab: Tab; onSelect: (t: Tab
   const checklist = (
     <svg width={19} height={19} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" style={{ display: 'block' }}>
       <path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2" />
+    </svg>
+  );
+  const sparkle = (
+    <svg width={19} height={19} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" style={{ display: 'block' }}>
+      <path d="M12 3l1.9 5.6L19.5 10.5l-5.6 1.9L12 18l-1.9-5.6L4.5 10.5l5.6-1.9z" />
+      <path d="M19 3v4M17 5h4M5 17v4M3 19h4" />
     </svg>
   );
   const gridIcon = (
@@ -1183,6 +1368,7 @@ function BottomNav({ tab, onSelect, focusActive }: { tab: Tab; onSelect: (t: Tab
   );
   // [tab, label ('' = icon only), icon, accent colour (null = default blue)]
   const items: [Tab, string, React.ReactNode, string | null][] = [
+    ['aiimport', 'AI-Import', sparkle, null],
     ['tasks', 'Tasks', checklist, null],
     ['matrix', 'Matrix', gridIcon, null],
     ['heute', 'Heute', SunIcon({ size: 19 }), null],
@@ -1216,10 +1402,15 @@ function BottomNav({ tab, onSelect, focusActive }: { tab: Tab; onSelect: (t: Tab
           >
             <span style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 3, background: on ? (color ?? C.accent1) : 'transparent' }} />
             <span style={{ fontSize: 19, lineHeight: 1 }}>{icon}</span>
+            {k === 'aiimport' && inboxCount > 0 && (
+              <span aria-label={`${inboxCount} neue Aufgaben`} style={{ position: 'absolute', top: 5, left: 'calc(50% + 4px)', minWidth: 16, height: 16, padding: '0 4px', borderRadius: 8, background: C.critical, color: C.lt1, fontSize: 10, fontWeight: 700, lineHeight: '16px', textAlign: 'center' }}>
+                {inboxCount > 99 ? '99+' : inboxCount}
+              </span>
+            )}
             {k === 'fokus' && focusActive && (
               <span aria-label="Aufgabe im Fokus" style={{ position: 'absolute', top: 7, left: 'calc(50% + 6px)', width: 8, height: 8, borderRadius: '50%', background: FOCUS_COLOR }} />
             )}
-            {label !== '' && <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: '.02em', whiteSpace: 'nowrap' }}>{label}</span>}
+            {label !== '' && <span style={{ fontSize: 9, fontWeight: 700, letterSpacing: 0, whiteSpace: 'nowrap' }}>{label}</span>}
           </button>
         );
       })}
@@ -2018,14 +2209,11 @@ function TodayView(props: {
 function DailyTasksView(props: {
   state: AppState;
   onAdd: () => void;
-  onImport: () => void;
-  notice: string | null;
-  onDismissNotice: () => void;
   onEdit: (t: Todo) => void;
   onToggleToday: (id: string) => void;
   onComplete: (id: string) => void;
 }) {
-  const { state: s, onAdd, onImport, notice, onDismissNotice, onEdit, onToggleToday, onComplete } = props;
+  const { state: s, onAdd, onEdit, onToggleToday, onComplete } = props;
   const provisional = s.todos.filter((t) => !t.archived && t.title.trim() === '');
   const [sortKey, setSortKey] = useState<TaskSortKey>(() => (localStorage.getItem(TASK_LIST_MODE_KEY) === 'frist' ? 'urgency' : 'prio'));
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
@@ -2122,22 +2310,10 @@ function DailyTasksView(props: {
           <div style={{ fontSize: 11, letterSpacing: '.14em', textTransform: 'uppercase', color: C.greyFooter, fontWeight: 700 }}>Tasks</div>
           <div style={{ fontSize: 13, color: C.greyFooter, marginTop: 3 }}>Alle offenen Aufgaben · ☀ = für heute vormerken</div>
         </div>
-        <div style={{ display: 'flex', gap: 6, flex: '0 0 auto' }}>
-          <button type="button" onClick={onImport} title="Aufgaben aus einer KI-Antwort übernehmen" style={{ padding: '9px 10px', background: C.lt1, border: '1px solid ' + C.accent1, color: C.accent1, fontSize: 12, fontWeight: 700, letterSpacing: '.04em', textTransform: 'uppercase', whiteSpace: 'nowrap' }}>
-            ⇩ Import
-          </button>
-          <button type="button" onClick={onAdd} style={{ padding: '9px 14px', background: C.accent1, color: C.lt1, fontSize: 12, fontWeight: 700, letterSpacing: '.04em', textTransform: 'uppercase', whiteSpace: 'nowrap' }}>
-            + Aufgabe
-          </button>
-        </div>
+        <button type="button" onClick={onAdd} style={{ flex: '0 0 auto', padding: '9px 14px', background: C.accent1, color: C.lt1, fontSize: 12, fontWeight: 700, letterSpacing: '.04em', textTransform: 'uppercase', whiteSpace: 'nowrap' }}>
+          + Aufgabe
+        </button>
       </div>
-
-      {notice && (
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, background: '#2E8B3D', color: C.lt1, padding: '9px 12px', fontSize: 13, fontWeight: 700, marginBottom: 14 }}>
-          <span style={{ flex: '1 1 auto' }}>{notice}</span>
-          <button type="button" onClick={onDismissNotice} aria-label="Hinweis schließen" style={{ background: 'transparent', color: C.lt1, fontSize: 14 }}>✕</button>
-        </div>
-      )}
 
       {s.todos.filter((t) => !t.archived).length === 0 ? (
         <div style={{ fontSize: 13, color: C.muted, padding: '8px 0' }}>Noch keine Aufgaben – lege mit „+ Aufgabe" eine an.</div>
@@ -2259,69 +2435,73 @@ function compressPhoto(file: File): Promise<string> {
   });
 }
 
-/* ======================= IMPORT ======================= */
-/** One import candidate in the preview, still waiting for a decision. */
-interface ImportRow {
-  /** stable key for the list */
-  key: number;
-  c: ImportCandidate;
-  /** "Ablehnen" was tapped (stays visible, struck through, can be undone) */
-  rejected: boolean;
-  duplicate: boolean;
-  projectId: string | null;
-  /** the AI's project name matched none of the user's projects → show a picker */
-  unmatched: boolean;
+/* ======================= AI-IMPORT ======================= */
+/** Review state of one inbox item (edits the user made before taking it over). */
+interface InboxEdit {
+  projectId?: string | null;
+  dueDate?: string | null;
+  urgency?: number | null;
+  importance?: number | null;
 }
 
-/** Import tasks that an external AI extracted from a transcript: paste the
- *  JSON → review each task (Fälligkeit,
- *  Fristigkeit, Wichtigkeit always editable) and take it over or reject it.
- *  "Übernehmen" creates that task right away and removes it from the list.
- *  The app itself sends nothing anywhere. */
-function ImportSheet(props: {
+const IMPORT_LABELS = { urgency: URGENCY_LABELS, importance: IMPORTANCE_LABELS, durations: DURATION_OPTIONS };
+
+/** "AI-Import" tab: tasks proposed by an AI (meinGPT via the MCP server, or a
+ *  pasted JSON block) wait here. Each one can be adjusted (Projekt, Fälligkeit,
+ *  Fristigkeit, Wichtigkeit) and then taken over into "Tasks" or rejected. */
+function AIImportView(props: {
   projects: Project[];
   todos: Todo[];
-  onImport: (todos: Todo[], markToday: boolean) => void;
-  /** close the sheet; `imported` = number of tasks created in this session */
-  onClose: (imported: number) => void;
+  inbox: InboxItem[];
+  onAdd: (items: InboxItem[]) => void;
+  onTake: (entries: { inboxId: string; todo: Todo }[], markToday: boolean) => void;
+  onReject: (id: string) => void;
 }) {
-  const { projects, todos, onImport } = props;
+  const { projects, todos, inbox, onAdd, onTake, onReject } = props;
   const active = projects.filter((p) => !p.archived).sort((a, b) => TASK_CATEGORIES.indexOf(a.category) - TASK_CATEGORIES.indexOf(b.category) || a.sort - b.sort);
   const today = localISODate();
+  const [edits, setEdits] = useState<Record<string, InboxEdit>>({});
+  const [markToday, setMarkToday] = useState(false);
+  const [taken, setTaken] = useState(0);
+  const [pasteOpen, setPasteOpen] = useState(false);
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [rows, setRows] = useState<ImportRow[] | null>(null);
-  const [source, setSource] = useState('');
-  const [markToday, setMarkToday] = useState(false);
-  const [imported, setImported] = useState(0);
-  const onClose = () => props.onClose(imported);
+  const [rejectId, setRejectId] = useState<string | null>(null);
 
-  function check() {
-    try {
-      const res = parseImport(text, { urgency: URGENCY_LABELS, importance: IMPORTANCE_LABELS, durations: DURATION_OPTIONS });
-      const openTitles = new Set(todos.filter((t) => !t.archived).map((t) => t.title.trim().toLowerCase()));
-      setRows(
-        res.tasks.map((c, k) => {
-          const match = active.find((p) => p.name.trim().toLowerCase() === c.projectName.toLowerCase());
-          const duplicate = openTitles.has(c.title.toLowerCase());
-          return { key: k, c, rejected: duplicate, duplicate, projectId: match?.id ?? null, unmatched: !match };
-        }),
-      );
-      setSource(res.source);
-      setError(null);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Der Text konnte nicht gelesen werden.');
-    }
+  const openTitles = new Set(todos.filter((t) => !t.archived).map((t) => t.title.trim().toLowerCase()));
+
+  // each inbox item with its validated candidate and the user's edits applied
+  const rows = inbox
+    .map((item) => {
+      const base = candidateFromRaw(item.payload, IMPORT_LABELS);
+      if (!base) return null;
+      const e = edits[item.id] ?? {};
+      const match = active.find((p) => p.name.trim().toLowerCase() === base.projectName.toLowerCase());
+      const c: ImportCandidate = {
+        ...base,
+        dueDate: e.dueDate !== undefined ? e.dueDate : base.dueDate,
+        urgency: e.urgency !== undefined ? e.urgency : base.urgency,
+        importance: e.importance !== undefined ? e.importance : base.importance,
+      };
+      const projectId = e.projectId !== undefined ? e.projectId : match?.id ?? null;
+      return { item, c, projectId, unmatched: !match, duplicate: openTitles.has(base.title.toLowerCase()) };
+    })
+    .filter((r): r is NonNullable<typeof r> => r !== null);
+  // inbox rows whose payload is unusable (no title) – offer to discard them
+  const broken = inbox.filter((item) => !candidateFromRaw(item.payload, IMPORT_LABELS));
+
+  function edit(id: string, patch: InboxEdit) {
+    setEdits((cur) => ({ ...cur, [id]: { ...cur[id], ...patch } }));
   }
 
-  /** Build the task for one reviewed row (project must be set). */
-  function toTodo(r: ImportRow, n: number): Todo {
+  function toTodo(r: (typeof rows)[number], n: number): Todo {
     const p = projects.find((x) => x.id === r.projectId)!;
     const c = r.c;
-    const log: TodoLogEntry[] = [];
     const at = new Date().toISOString();
+    const log: TodoLogEntry[] = [];
     if (c.note) log.push({ at, text: c.note });
-    if (source) log.push({ at, text: `Übernommen aus: ${source}` });
+    const origin = [r.item.source ? `Angelegt von ${r.item.source}` : '', r.item.quelle ? `Quelle: ${r.item.quelle}` : ''].filter(Boolean).join(' · ');
+    if (origin) log.push({ at, text: origin });
     return {
       id: 't' + Date.now() + '-' + n,
       title: c.title,
@@ -2343,192 +2523,209 @@ function ImportSheet(props: {
     };
   }
 
-  /** Create the given rows as tasks and drop them from the preview. */
-  function take(list: ImportRow[]) {
-    if (!rows || list.length === 0 || list.some((r) => !r.projectId)) return;
-    onImport(list.map((r, n) => toTodo(r, imported + n)), markToday);
-    const keys = new Set(list.map((r) => r.key));
-    setRows(rows.filter((r) => !keys.has(r.key)));
-    setImported(imported + list.length);
+  function take(list: typeof rows) {
+    if (list.length === 0 || list.some((r) => !r.projectId)) return;
+    onTake(list.map((r, n) => ({ inboxId: r.item.id, todo: toTodo(r, n) })), markToday);
+    setTaken((t) => t + list.length);
   }
 
-  const pending = rows?.filter((r) => !r.rejected) ?? [];
-  const pendingMissing = pending.some((r) => !r.projectId);
+  function addPasted() {
+    try {
+      const res = parseImport(text, IMPORT_LABELS);
+      const now = new Date().toISOString();
+      onAdd(
+        res.tasks.map((c) => ({
+          id: crypto.randomUUID(),
+          source: 'JSON',
+          quelle: res.source,
+          payload: candidateToPayload(c, IMPORT_LABELS),
+          createdAt: now,
+        })),
+      );
+      setText('');
+      setError(null);
+      setPasteOpen(false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Der Text konnte nicht gelesen werden.');
+    }
+  }
 
-  const label = (txt: string) => (
-    <div style={{ fontSize: 11, letterSpacing: '.12em', textTransform: 'uppercase', color: C.greyFooter, fontWeight: 700, margin: '16px 0 8px' }}>{txt}</div>
-  );
+  const missing = rows.some((r) => !r.projectId);
   const smallLabel = (txt: string) => (
     <div style={{ fontSize: 10, letterSpacing: '.12em', textTransform: 'uppercase', color: C.greyFooter, fontWeight: 700, margin: '10px 0 5px' }}>{txt}</div>
   );
   const meta: CSSProperties = { fontSize: 10, fontWeight: 700, padding: '2px 6px', background: C.lt2, color: '#5E7184' };
   const warn: CSSProperties = { ...meta, background: '#FDEBDD', color: '#A4521A' };
+  const srcBadge: CSSProperties = { fontSize: 9, fontWeight: 700, background: '#5B4BD6', color: C.lt1, padding: '1px 5px', marginLeft: 6, verticalAlign: 'middle', whiteSpace: 'nowrap' };
 
   return (
-    <div onClick={onClose} style={{ position: 'absolute', inset: 0, background: 'rgba(14,23,33,.4)', zIndex: 30, display: 'flex', alignItems: 'flex-end', animation: 'tkFade .18s ease' }}>
-      <div onClick={(e) => e.stopPropagation()} style={{ width: '100%', maxHeight: '92vh', overflowY: 'auto', background: C.lt1, animation: 'tkRise .26s cubic-bezier(.16,.84,.44,1)', boxShadow: '0 -8px 30px rgba(14,23,33,.2)' }}>
-        <div style={{ background: C.accent1, padding: '14px 20px 14px' }}>
-          <div style={{ width: 38, height: 4, background: 'rgba(255,255,255,.45)', margin: '0 auto 14px' }} />
-          <div style={{ fontSize: 20, fontWeight: 700, color: C.lt1 }}>Aufgaben importieren</div>
-          <div style={{ display: 'flex', gap: 4, marginTop: 10 }}>
-            <span style={{ flex: 1, height: 4, background: C.lt1 }} />
-            <span style={{ flex: 1, height: 4, background: rows ? C.lt1 : 'rgba(255,255,255,.3)' }} />
-          </div>
-        </div>
-
-        <div style={{ padding: '4px 20px 24px' }}>
-          {!rows ? (
-            <>
-              {label('Aufgaben-JSON einfügen')}
-              <textarea
-                value={text}
-                onChange={(e) => setText(e.target.value)}
-                placeholder="Aufgaben-Import aus meinGPT hier einfügen …"
-                aria-label="Aufgaben-JSON"
-                style={{ width: '100%', height: 150, border: '1px solid #D5DBDF', background: C.lt2, padding: 10, fontSize: 13, fontFamily: 'ui-monospace, monospace', resize: 'none', outline: 'none' }}
-              />
-              {error && <div style={{ fontSize: 12, color: C.critical, fontWeight: 700, marginTop: 6 }}>{error}</div>}
-
-              <div style={{ display: 'flex', gap: 10, marginTop: 18 }}>
-                <button type="button" onClick={onClose} style={{ flex: 1, padding: 13, background: C.lt2, color: C.dk1, fontSize: 14, fontWeight: 700 }}>Abbrechen</button>
-                <button type="button" onClick={check} disabled={text.trim() === ''} style={{ flex: 2, padding: 13, background: text.trim() === '' ? '#C7CFD4' : C.accent1, color: C.lt1, fontSize: 14, fontWeight: 700 }}>Prüfen →</button>
-              </div>
-            </>
-          ) : (
-            <>
-              {label(`Vorschau${source ? ' · ' + source : ''}`)}
-              {imported > 0 && (
-                <div style={{ background: '#2E8B3D', color: C.lt1, padding: '8px 10px', fontSize: 13, fontWeight: 700, marginBottom: 10 }}>
-                  ✓ {imported} Aufgabe{imported === 1 ? '' : 'n'} übernommen{markToday ? ' (für heute vorgemerkt)' : ''}
-                </div>
-              )}
-              <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13, color: C.dk1, marginBottom: 10 }}>
-                <input type="checkbox" checked={markToday} onChange={(e) => setMarkToday(e.target.checked)} style={{ width: 18, height: 18 }} />
-                ☀ Übernommene Aufgaben auch für heute vormerken
-              </label>
-
-              {rows.length === 0 && <div style={{ fontSize: 13, color: C.muted, padding: '6px 0 2px' }}>Alle Aufgaben sind bearbeitet.</div>}
-
-              {rows.map((r) => {
-                const c = r.c;
-                const set = (patch: Partial<ImportRow>) => setRows(rows.map((x) => (x.key === r.key ? { ...x, ...patch } : x)));
-                const setC = (patch: Partial<ImportCandidate>) => set({ c: { ...c, ...patch } });
-                // values the task will get (app defaults where the AI gave none)
-                const effUrgency = c.dueDate ? urgencyForDue(c.dueDate, today) : c.urgency ?? 4;
-                const effImportance = c.importance ?? 2;
-                const tags = [c.plannedMin ? `${c.plannedMin} min` : null, c.customer ? `Kunde: ${c.customer}` : null, c.activities.length ? `${c.activities.length} Aktivitäten` : null].filter((x): x is string => !!x);
-                const proj = r.projectId ? projects.find((p) => p.id === r.projectId)?.name : null;
-                return (
-                  <div key={r.key} style={{ border: '1px solid ' + (r.rejected ? '#EAEDEF' : '#D5DBDF'), background: r.rejected ? C.lt2 : C.lt1, padding: '9px 10px', marginBottom: 8 }}>
-                    <div style={{ fontSize: 14, fontWeight: 700, color: r.rejected ? C.muted : C.dk1, textDecoration: r.rejected ? 'line-through' : 'none', overflowWrap: 'anywhere' }}>{c.title}</div>
-                    {r.rejected ? (
-                      r.duplicate && <div style={{ marginTop: 4 }}><span style={warn}>gibt es schon als offene Aufgabe</span></div>
-                    ) : (
-                      <>
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 5 }}>
-                          {!r.unmatched && proj && <span style={meta}>{proj}</span>}
-                          {tags.map((t) => (
-                            <span key={t} style={meta}>{t}</span>
-                          ))}
-                          {r.duplicate && <span style={warn}>gibt es schon</span>}
-                          {r.unmatched && !r.projectId && <span style={warn}>{c.projectName ? `Projekt „${c.projectName}“ unbekannt` : 'Projekt fehlt'}</span>}
-                        </div>
-                        {c.note && <div style={{ fontSize: 12, color: '#5E7184', marginTop: 5, overflowWrap: 'anywhere' }}>{c.note}</div>}
-                        {r.unmatched && (
-                          <select
-                            value={r.projectId ?? ''}
-                            onChange={(e) => set({ projectId: e.target.value || null })}
-                            aria-label={`Projekt für ${c.title}`}
-                            style={{ width: '100%', marginTop: 6, border: '1px solid ' + (r.projectId ? '#D5DBDF' : '#E8772E'), background: r.projectId ? C.lt2 : '#FFF7F0', padding: 6, fontSize: 14, color: C.dk1 }}
-                          >
-                            <option value="">— Projekt wählen —</option>
-                            {TASK_CATEGORIES.map((cat) => {
-                              const ps = active.filter((p) => p.category === cat);
-                              return ps.length ? (
-                                <optgroup key={cat} label={CATEGORY_LABELS[cat]}>
-                                  {ps.map((p) => (
-                                    <option key={p.id} value={p.id}>{p.name}</option>
-                                  ))}
-                                </optgroup>
-                              ) : null;
-                            })}
-                          </select>
-                        )}
-
-                        {smallLabel('Fällig am')}
-                        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                          <input
-                            type="date"
-                            value={c.dueDate ?? ''}
-                            onChange={(e) => setC({ dueDate: e.target.value || null })}
-                            aria-label={`Fällig am für ${c.title}`}
-                            style={{ flex: '1 1 auto', minWidth: 0, border: '1px solid #D5DBDF', padding: '7px 8px', fontSize: 16, color: C.dk1, background: C.lt2, fontFamily: 'inherit' }}
-                          />
-                          {c.dueDate && (
-                            <button type="button" onClick={() => setC({ dueDate: null })} style={{ flex: '0 0 auto', padding: '7px 8px', background: 'transparent', color: C.critical, fontSize: 12, fontWeight: 700 }}>Entfernen</button>
-                          )}
-                        </div>
-                        {smallLabel('Fristigkeit')}
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, opacity: c.dueDate ? 0.55 : 1, pointerEvents: c.dueDate ? 'none' : undefined }}>
-                          {URGENCY_ORDER.map((v) => (
-                            <TaskPill key={v} text={URGENCY_LABELS[v]} on={effUrgency === v} onClick={() => setC({ urgency: v })} />
-                          ))}
-                        </div>
-                        {c.dueDate && <div style={{ fontSize: 11, color: C.muted, marginTop: 4 }}>Wird aus dem Fälligkeitsdatum berechnet.</div>}
-                        {smallLabel('Wichtigkeit')}
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
-                          {IMPORTANCE_LABELS.map((w, k) => (
-                            <TaskPill key={w} text={w} on={effImportance === k} onClick={() => setC({ importance: k })} />
-                          ))}
-                        </div>
-                      </>
-                    )}
-                    <div style={{ display: 'flex', gap: 6, marginTop: 10 }}>
-                      {r.rejected ? (
-                        <button type="button" onClick={() => set({ rejected: false })} style={{ flex: 1, padding: '7px 6px', fontSize: 12, fontWeight: 700, border: '1px solid #D5DBDF', background: C.lt1, color: C.dk1 }}>
-                          ↺ Doch prüfen
-                        </button>
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => take([r])}
-                            disabled={!r.projectId}
-                            title={r.projectId ? 'Aufgabe anlegen' : 'Bitte zuerst ein Projekt wählen'}
-                            style={{ flex: 1, padding: '7px 6px', fontSize: 12, fontWeight: 700, border: '1px solid ' + (r.projectId ? '#2E8B3D' : '#C7CFD4'), background: r.projectId ? '#2E8B3D' : '#C7CFD4', color: C.lt1, cursor: r.projectId ? 'pointer' : 'not-allowed' }}
-                          >
-                            ✓ Übernehmen
-                          </button>
-                          <button type="button" onClick={() => set({ rejected: true })} style={{ flex: 1, padding: '7px 6px', fontSize: 12, fontWeight: 700, border: '1px solid ' + C.critical, background: C.lt1, color: C.critical }}>
-                            ✕ Ablehnen
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-
-              {pendingMissing && pending.length > 1 && <div style={{ fontSize: 12, color: C.critical, fontWeight: 700, marginTop: 4 }}>Für „Alle übernehmen“ braucht jede Aufgabe ein Projekt.</div>}
-
-              <div style={{ display: 'flex', gap: 10, marginTop: 14 }}>
-                <button type="button" onClick={onClose} style={{ flex: 1, padding: 13, background: C.lt2, color: C.dk1, fontSize: 14, fontWeight: 700 }}>Fertig</button>
-                {pending.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={() => take(pending)}
-                    disabled={pendingMissing}
-                    style={{ flex: 2, padding: 13, background: pendingMissing ? '#C7CFD4' : C.accent1, color: C.lt1, fontSize: 14, fontWeight: 700 }}
-                  >
-                    Alle {pending.length} übernehmen
-                  </button>
-                )}
-              </div>
-            </>
-          )}
-        </div>
+    <section style={{ padding: '18px 20px 36px' }}>
+      <div style={{ marginBottom: 14 }}>
+        <div style={{ fontSize: 11, letterSpacing: '.14em', textTransform: 'uppercase', color: C.greyFooter, fontWeight: 700 }}>AI-Import</div>
+        <div style={{ fontSize: 13, color: C.greyFooter, marginTop: 3 }}>Vorgeschlagene Aufgaben prüfen und übernehmen</div>
       </div>
-    </div>
+
+      {taken > 0 && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, background: '#2E8B3D', color: C.lt1, padding: '8px 10px', fontSize: 13, fontWeight: 700, marginBottom: 10 }}>
+          <span style={{ flex: '1 1 auto' }}>✓ {taken} Aufgabe{taken === 1 ? '' : 'n'} übernommen</span>
+          <button type="button" onClick={() => setTaken(0)} aria-label="Hinweis schließen" style={{ background: 'transparent', color: C.lt1, fontSize: 14 }}>✕</button>
+        </div>
+      )}
+
+      {rows.length === 0 ? (
+        <div style={{ fontSize: 13, color: C.muted, padding: '6px 0 4px' }}>Keine neuen Aufgaben. Vorschläge von meinGPT erscheinen hier automatisch.</div>
+      ) : (
+        <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13, color: C.dk1, marginBottom: 10 }}>
+          <input type="checkbox" checked={markToday} onChange={(e) => setMarkToday(e.target.checked)} style={{ width: 18, height: 18 }} />
+          ☀ Übernommene Aufgaben auch für heute vormerken
+        </label>
+      )}
+
+      {rows.map((r) => {
+        const c = r.c;
+        const id = r.item.id;
+        const effUrgency = c.dueDate ? urgencyForDue(c.dueDate, today) : c.urgency ?? 4;
+        const effImportance = c.importance ?? 2;
+        const proj = r.projectId ? projects.find((p) => p.id === r.projectId)?.name : null;
+        const tags = [c.plannedMin ? `${c.plannedMin} min` : null, c.customer ? `Kunde: ${c.customer}` : null, c.activities.length ? `${c.activities.length} Aktivitäten` : null].filter((x): x is string => !!x);
+        return (
+          <div key={id} style={{ border: '1px solid #D5DBDF', background: C.lt1, padding: '9px 10px', marginBottom: 8 }}>
+            <div style={{ fontSize: 14, fontWeight: 700, color: C.dk1, overflowWrap: 'anywhere' }}>
+              {c.title}
+              {r.item.source && <span style={srcBadge}>{r.item.source}</span>}
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 5 }}>
+              {!r.unmatched && proj && <span style={meta}>{proj}</span>}
+              {tags.map((t) => (
+                <span key={t} style={meta}>{t}</span>
+              ))}
+              {r.item.quelle && <span style={meta}>{r.item.quelle}</span>}
+              {r.duplicate && <span style={warn}>gibt es schon</span>}
+              {r.unmatched && !r.projectId && <span style={warn}>{c.projectName ? `Projekt „${c.projectName}“ unbekannt` : 'Projekt fehlt'}</span>}
+            </div>
+            {c.note && <div style={{ fontSize: 12, color: '#5E7184', marginTop: 5, overflowWrap: 'anywhere' }}>{c.note}</div>}
+            {r.unmatched && (
+              <select
+                value={r.projectId ?? ''}
+                onChange={(e) => edit(id, { projectId: e.target.value || null })}
+                aria-label={`Projekt für ${c.title}`}
+                style={{ width: '100%', marginTop: 6, border: '1px solid ' + (r.projectId ? '#D5DBDF' : '#E8772E'), background: r.projectId ? C.lt2 : '#FFF7F0', padding: 6, fontSize: 14, color: C.dk1 }}
+              >
+                <option value="">— Projekt wählen —</option>
+                {TASK_CATEGORIES.map((cat) => {
+                  const ps = active.filter((p) => p.category === cat);
+                  return ps.length ? (
+                    <optgroup key={cat} label={CATEGORY_LABELS[cat]}>
+                      {ps.map((p) => (
+                        <option key={p.id} value={p.id}>{p.name}</option>
+                      ))}
+                    </optgroup>
+                  ) : null;
+                })}
+              </select>
+            )}
+
+            {smallLabel('Fällig am')}
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+              <input
+                type="date"
+                value={c.dueDate ?? ''}
+                onChange={(e) => edit(id, { dueDate: e.target.value || null })}
+                aria-label={`Fällig am für ${c.title}`}
+                style={{ flex: '1 1 auto', minWidth: 0, border: '1px solid #D5DBDF', padding: '7px 8px', fontSize: 16, color: C.dk1, background: C.lt2, fontFamily: 'inherit' }}
+              />
+              {c.dueDate && (
+                <button type="button" onClick={() => edit(id, { dueDate: null })} style={{ flex: '0 0 auto', padding: '7px 8px', background: 'transparent', color: C.critical, fontSize: 12, fontWeight: 700 }}>Entfernen</button>
+              )}
+            </div>
+            {smallLabel('Fristigkeit')}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, opacity: c.dueDate ? 0.55 : 1, pointerEvents: c.dueDate ? 'none' : undefined }}>
+              {URGENCY_ORDER.map((v) => (
+                <TaskPill key={v} text={URGENCY_LABELS[v]} on={effUrgency === v} onClick={() => edit(id, { urgency: v })} />
+              ))}
+            </div>
+            {c.dueDate && <div style={{ fontSize: 11, color: C.muted, marginTop: 4 }}>Wird aus dem Fälligkeitsdatum berechnet.</div>}
+            {smallLabel('Wichtigkeit')}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+              {IMPORTANCE_LABELS.map((w, k) => (
+                <TaskPill key={w} text={w} on={effImportance === k} onClick={() => edit(id, { importance: k })} />
+              ))}
+            </div>
+
+            <div style={{ display: 'flex', gap: 6, marginTop: 10 }}>
+              <button
+                type="button"
+                onClick={() => take([r])}
+                disabled={!r.projectId}
+                title={r.projectId ? 'In „Tasks“ übernehmen' : 'Bitte zuerst ein Projekt wählen'}
+                style={{ flex: 1, padding: '7px 6px', fontSize: 12, fontWeight: 700, border: '1px solid ' + (r.projectId ? '#2E8B3D' : '#C7CFD4'), background: r.projectId ? '#2E8B3D' : '#C7CFD4', color: C.lt1, cursor: r.projectId ? 'pointer' : 'not-allowed' }}
+              >
+                ✓ Übernehmen
+              </button>
+              <button type="button" onClick={() => setRejectId(id)} style={{ flex: 1, padding: '7px 6px', fontSize: 12, fontWeight: 700, border: '1px solid ' + C.critical, background: C.lt1, color: C.critical }}>
+                ✕ Ablehnen
+              </button>
+            </div>
+            {rejectId === id && (
+              <div style={{ marginTop: 8, padding: '10px 11px', background: '#FBE9F0', border: '1px solid ' + C.critical }}>
+                <div style={{ fontSize: 13, color: C.dk1, marginBottom: 8 }}>Vorschlag verwerfen? Er wird nicht übernommen.</div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button type="button" onClick={() => setRejectId(null)} style={{ flex: 1, padding: 9, background: C.lt2, color: C.dk1, fontSize: 13, fontWeight: 700 }}>Abbrechen</button>
+                  <button type="button" onClick={() => { setRejectId(null); onReject(id); }} style={{ flex: 1, padding: 9, background: C.critical, color: C.lt1, fontSize: 13, fontWeight: 700 }}>Verwerfen</button>
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })}
+
+      {rows.length > 1 && (
+        <>
+          {missing && <div style={{ fontSize: 12, color: C.critical, fontWeight: 700, marginTop: 4 }}>Für „Alle übernehmen“ braucht jede Aufgabe ein Projekt.</div>}
+          <button
+            type="button"
+            onClick={() => take(rows)}
+            disabled={missing}
+            style={{ width: '100%', marginTop: 8, padding: 13, background: missing ? '#C7CFD4' : C.accent1, color: C.lt1, fontSize: 14, fontWeight: 700 }}
+          >
+            Alle {rows.length} übernehmen
+          </button>
+        </>
+      )}
+
+      {broken.length > 0 && (
+        <div style={{ fontSize: 12, color: '#5E7184', marginTop: 10 }}>
+          {broken.length} Vorschlag{broken.length === 1 ? '' : 'e'} ohne Titel.{' '}
+          <button type="button" onClick={() => broken.forEach((b) => onReject(b.id))} style={{ background: 'transparent', color: C.critical, fontSize: 12, fontWeight: 700, padding: 0 }}>Verwerfen</button>
+        </div>
+      )}
+
+      <div style={{ border: '1px solid #EAEDEF', padding: '10px 12px', marginTop: 18 }}>
+        <button type="button" onClick={() => setPasteOpen(!pasteOpen)} aria-expanded={pasteOpen} style={{ background: 'transparent', color: C.accent1, fontSize: 13, fontWeight: 700, padding: 0 }}>
+          {pasteOpen ? '▾' : '▸'} JSON einfügen
+        </button>
+        {pasteOpen && (
+          <>
+            <textarea
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              placeholder="Aufgaben-Import aus meinGPT hier einfügen …"
+              aria-label="Aufgaben-JSON"
+              style={{ width: '100%', height: 130, marginTop: 8, border: '1px solid #D5DBDF', background: C.lt2, padding: 10, fontSize: 13, fontFamily: 'ui-monospace, monospace', resize: 'none', outline: 'none' }}
+            />
+            {error && <div style={{ fontSize: 12, color: C.critical, fontWeight: 700, marginTop: 6 }}>{error}</div>}
+            <button
+              type="button"
+              onClick={addPasted}
+              disabled={text.trim() === ''}
+              style={{ width: '100%', marginTop: 8, padding: 11, background: text.trim() === '' ? '#C7CFD4' : C.accent1, color: C.lt1, fontSize: 13, fontWeight: 700 }}
+            >
+              Prüfen und oben einreihen
+            </button>
+          </>
+        )}
+      </div>
+    </section>
   );
 }
 

@@ -171,6 +171,58 @@ create policy "goal_prefs are owned"
   using (user_id = auth.uid())
   with check (user_id = auth.uid());
 
+-- ============================ ai_inbox ============================
+-- "AI-Import": tasks proposed by an AI (meinGPT via the MCP server, or a
+-- pasted JSON block). They wait here until the user takes them over
+-- ("Übernehmen" → a real todo) or rejects them; payload is one task in the
+-- import format (titel, projekt, faellig_am, …), validated again in the app.
+create table if not exists public.ai_inbox (
+  id         text primary key default gen_random_uuid()::text,
+  user_id    uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  source     text not null default '',               -- e.g. 'meinGPT' or 'JSON'
+  quelle     text not null default '',               -- origin as stated by the AI (meeting title/date)
+  payload    jsonb not null,                         -- one task in the import format
+  created_at timestamptz not null default now()
+);
+
+create index if not exists ai_inbox_user_idx on public.ai_inbox (user_id, created_at);
+
+alter table public.ai_inbox enable row level security;
+
+drop policy if exists "ai_inbox is owned" on public.ai_inbox;
+create policy "ai_inbox is owned"
+  on public.ai_inbox
+  for all
+  using (user_id = auth.uid())
+  with check (user_id = auth.uid());
+
+-- ============================ api_tokens ============================
+-- Personal access keys for the meinGPT MCP server
+-- (supabase/functions/taskplanner-mcp). Only a SHA-256 hash of each key is
+-- stored; the key itself is shown once in the app and never saved. The Edge
+-- Function looks the hash up with the service role and then only touches
+-- rows of that user.
+create table if not exists public.api_tokens (
+  id           text primary key default gen_random_uuid()::text,
+  user_id      uuid not null default auth.uid() references auth.users (id) on delete cascade,
+  name         text not null default 'meinGPT',
+  token_hash   text not null unique,                 -- hex SHA-256 of the key
+  token_hint   text not null default '',             -- first characters, for recognising a key
+  created_at   timestamptz not null default now(),
+  last_used_at timestamptz
+);
+
+create index if not exists api_tokens_user_idx on public.api_tokens (user_id, created_at);
+
+alter table public.api_tokens enable row level security;
+
+drop policy if exists "api_tokens are owned" on public.api_tokens;
+create policy "api_tokens are owned"
+  on public.api_tokens
+  for all
+  using (user_id = auth.uid())
+  with check (user_id = auth.uid());
+
 -- ============================ realtime ============================
 -- Live-Sync zwischen Geräten: die Tabellen in die Realtime-Publication
 -- aufnehmen, damit Änderungen sofort an die anderen Sessions gepusht werden.
@@ -181,6 +233,7 @@ alter table public.projects replica identity full;
 alter table public.segments replica identity full;
 alter table public.initiatives replica identity full;
 alter table public.goal_prefs replica identity full;
+alter table public.ai_inbox replica identity full;
 -- (Idempotent – ein erneutes Hinzufügen zur Publication wird ignoriert.)
 do $$ begin
   alter publication supabase_realtime add table public.todos;
@@ -196,4 +249,7 @@ do $$ begin
 exception when duplicate_object then null; end $$;
 do $$ begin
   alter publication supabase_realtime add table public.goal_prefs;
+exception when duplicate_object then null; end $$;
+do $$ begin
+  alter publication supabase_realtime add table public.ai_inbox;
 exception when duplicate_object then null; end $$;

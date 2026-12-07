@@ -68,11 +68,36 @@ function nearest(v: unknown, options: readonly number[]): number | null {
   return options.reduce((best, o) => (Math.abs(o - n) < Math.abs(best - n) ? o : best), options[0]);
 }
 
+type Labels = { urgency: readonly string[]; importance: readonly string[]; durations: readonly number[] };
+
+/** Validate one task in the import format; null when it has no title. */
+export function candidateFromRaw(raw: unknown, labels: Labels): ImportCandidate | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as ImportTaskRaw;
+  const title = str(r.titel, MAX_TITLE);
+  if (!title) return null;
+  return {
+    title,
+    projectName: str(r.projekt, 200),
+    dueDate: isoDateOrNull(r.faellig_am),
+    urgency: indexOfLabel(r.fristigkeit, labels.urgency),
+    importance: indexOfLabel(r.wichtigkeit, labels.importance),
+    plannedMin: nearest(r.dauer_min, labels.durations),
+    customer: str(r.kunde, 200),
+    goal: str(r.ziel, MAX_TEXT),
+    deliverable: str(r.ergebnisobjekt, MAX_TEXT),
+    activities: Array.isArray(r.aktivitaeten)
+      ? r.aktivitaeten.map((a) => str(a, MAX_TITLE)).filter((a) => a !== '').slice(0, MAX_ACTIVITIES)
+      : [],
+    note: str(r.notiz, MAX_TEXT),
+  };
+}
+
 /** Find the JSON object in a pasted AI answer (may be wrapped in prose or a
  *  ```json fence) and validate it. Throws an Error with a user-facing message. */
 export function parseImport(
   text: string,
-  labels: { urgency: readonly string[]; importance: readonly string[]; durations: readonly number[] },
+  labels: Labels,
 ): ImportResult {
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
@@ -88,26 +113,26 @@ export function parseImport(
     throw new Error('Im Datenblock fehlt die Liste „aufgaben“.');
   }
   const tasks: ImportCandidate[] = [];
-  for (const raw of (obj.aufgaben as ImportTaskRaw[]).slice(0, MAX_TASKS)) {
-    if (!raw || typeof raw !== 'object') continue;
-    const title = str(raw.titel, MAX_TITLE);
-    if (!title) continue;
-    tasks.push({
-      title,
-      projectName: str(raw.projekt, 200),
-      dueDate: isoDateOrNull(raw.faellig_am),
-      urgency: indexOfLabel(raw.fristigkeit, labels.urgency),
-      importance: indexOfLabel(raw.wichtigkeit, labels.importance),
-      plannedMin: nearest(raw.dauer_min, labels.durations),
-      customer: str(raw.kunde, 200),
-      goal: str(raw.ziel, MAX_TEXT),
-      deliverable: str(raw.ergebnisobjekt, MAX_TEXT),
-      activities: Array.isArray(raw.aktivitaeten)
-        ? raw.aktivitaeten.map((a) => str(a, MAX_TITLE)).filter((a) => a !== '').slice(0, MAX_ACTIVITIES)
-        : [],
-      note: str(raw.notiz, MAX_TEXT),
-    });
+  for (const raw of (obj.aufgaben as unknown[]).slice(0, MAX_TASKS)) {
+    const c = candidateFromRaw(raw, labels);
+    if (c) tasks.push(c);
   }
   if (tasks.length === 0) throw new Error('Der Datenblock enthält keine Aufgaben mit Titel.');
   return { source: str(obj.quelle, 200), tasks };
+}
+
+/** Back to the import format (for storing a validated candidate in the inbox). */
+export function candidateToPayload(c: ImportCandidate, labels: Labels): Record<string, unknown> {
+  const p: Record<string, unknown> = { titel: c.title };
+  if (c.projectName) p.projekt = c.projectName;
+  if (c.dueDate) p.faellig_am = c.dueDate;
+  if (c.urgency !== null) p.fristigkeit = labels.urgency[c.urgency];
+  if (c.importance !== null) p.wichtigkeit = labels.importance[c.importance];
+  if (c.plannedMin) p.dauer_min = c.plannedMin;
+  if (c.customer) p.kunde = c.customer;
+  if (c.goal) p.ziel = c.goal;
+  if (c.deliverable) p.ergebnisobjekt = c.deliverable;
+  if (c.activities.length) p.aktivitaeten = c.activities;
+  if (c.note) p.notiz = c.note;
+  return p;
 }

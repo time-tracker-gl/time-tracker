@@ -48,7 +48,29 @@ export interface DaySegment extends Segment {
 }
 
 /** Bottom-nav entries. */
-export type Tab = 'heute' | 'tasks' | 'matrix' | 'fokus' | 'report' | 'admin';
+export type Tab = 'aiimport' | 'heute' | 'tasks' | 'matrix' | 'fokus' | 'report' | 'admin';
+
+/** A task proposed by an AI, waiting in the "AI-Import" tab (table ai_inbox).
+ *  payload is one task in the import format (titel, projekt, faellig_am, …),
+ *  validated with candidateFromRaw before it is shown. */
+export interface InboxItem {
+  id: string;
+  /** who proposed it, e.g. 'meinGPT' or 'JSON' */
+  source: string;
+  /** origin as stated by the AI (meeting title/date) */
+  quelle: string;
+  payload: unknown;
+  createdAt: string;
+}
+
+/** A personal access key for the meinGPT MCP server (only its hash is stored). */
+export interface ApiToken {
+  id: string;
+  name: string;
+  hint: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
 
 /** Priority of a 2026 goal or initiative; drives sorting and filtering in the
  *  goals tab. */

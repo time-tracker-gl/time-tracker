@@ -44,3 +44,18 @@ Gerät nach Login geladen. Abmelden geht im Tab **Pflege** unten.
   im lokalen Modus steht nur der heutige Tag zur Verfügung).
 - Ohne gültige Supabase-Konfiguration fällt die App automatisch auf den lokalen
   Modus (`localStorage`) zurück und funktioniert ohne Login.
+
+## meinGPT-Anbindung (MCP-Server)
+
+meinGPT kann über einen eigenen MCP-Server Aufgaben lesen und neue vorschlagen.
+Vorschläge landen im Reiter **AI-Import** und werden erst nach Prüfung übernommen.
+
+- Code: `supabase/functions/taskplanner-mcp/` (Logik in `handler.ts`, Anbindung in `index.ts`)
+- Tabellen: `ai_inbox` (Vorschläge) und `api_tokens` (nur Prüfsummen der Schlüssel), siehe `schema.sql`
+- Werkzeuge: `projekte_lesen`, `aufgaben_lesen`, `aufgaben_anlegen` – nichts ändern, erledigen oder löschen
+- Anmeldung: persönlicher Schlüssel `tp_…` aus **Admin → Verbindung zu meinGPT**,
+  in meinGPT als Header `Authorization: Bearer <Schlüssel>` (alternativ `X-API-Key`)
+- Bereitstellen: Funktion `taskplanner-mcp` anlegen, **JWT-Prüfung für diese Funktion ausschalten**
+  (meinGPT meldet sich mit dem eigenen Schlüssel an, nicht mit einem Supabase-Login), z. B.
+  `supabase functions deploy taskplanner-mcp --no-verify-jwt`
+- Adresse: `https://<projekt>.supabase.co/functions/v1/taskplanner-mcp`
