@@ -1434,35 +1434,44 @@ function TaskTable(props: {
 }
 
 /* ======================= MATRIX ======================= */
-/** Eisenhower matrix: the fine urgency/importance levels of a task are folded
- *  into two columns (nicht dringend | dringend) and two rows (wichtig | nicht
- *  wichtig). Urgency ids: 0 sofort, 1 max 2 Std, 2 heute, 6 morgen count as
- *  dringend; importance 0/1 (very high, high) counts as wichtig. */
-const MATRIX_COLS: { label: string; sub: string; urgent: boolean }[] = [
-  { label: 'nicht dringend', sub: '2 Tage … später', urgent: false },
-  { label: 'dringend', sub: 'sofort … morgen', urgent: true },
+/** Eisenhower-style matrix: the fine urgency levels of a task are folded into
+ *  three columns (später | bald | dringend) and the importance into two rows
+ *  (wichtig | nicht wichtig). Urgency ids: 0 sofort, 1 max 2 Std, 2 heute,
+ *  6 morgen = dringend; 3 "2 Tage", 4 "diese Woche" = bald; 5 später = später.
+ *  Importance 0/1 (very high, high) counts as wichtig. */
+type UrgencyLevel = 0 | 1 | 2; // 0 = später, 1 = bald, 2 = dringend
+const MATRIX_COLS: { label: string; sub: string; level: UrgencyLevel }[] = [
+  { label: 'später', sub: 'später', level: 0 },
+  { label: 'bald', sub: '2 Tage, Woche', level: 1 },
+  { label: 'dringend', sub: 'sofort … morgen', level: 2 },
 ];
 const MATRIX_ROWS: { label: string; sub: string; important: boolean }[] = [
   { label: 'wichtig', sub: 'very high, high', important: true },
   { label: 'nicht wichtig', sub: 'medium … very low', important: false },
 ];
-const URGENT_IDS = [0, 1, 2, 6];
-function isUrgent(t: Todo): boolean {
-  return URGENT_IDS.includes(URGENCY_ORDER[urgencyRank(t.urgency)]);
+function urgencyLevel(t: Todo): UrgencyLevel {
+  const u = URGENCY_ORDER[urgencyRank(t.urgency)];
+  if (u === 0 || u === 1 || u === 2 || u === 6) return 2;
+  if (u === 3 || u === 4) return 1;
+  return 0;
 }
 function isImportant(t: Todo): boolean {
   return t.importance <= 1;
 }
-/** Quadrant name and colour: red (dringend & wichtig) … green (weder noch). */
-function quadrant(urgent: boolean, important: boolean): { name: string; color: string } {
-  if (urgent && important) return { name: 'Sofort tun', color: 'hsl(0, 70%, 84%)' };
-  if (important) return { name: 'Planen', color: 'hsl(60, 70%, 84%)' };
-  if (urgent) return { name: 'Delegieren', color: 'hsl(60, 70%, 84%)' };
-  return { name: 'Weglassen', color: 'hsl(120, 70%, 84%)' };
+/** Field name and colour: red (dringend & wichtig) … green (später & nicht wichtig). */
+function quadrant(level: UrgencyLevel, important: boolean): { name: string; color: string } {
+  if (important) {
+    if (level === 2) return { name: 'Sofort tun', color: 'hsl(0, 70%, 84%)' };
+    if (level === 1) return { name: 'Vorbereiten', color: 'hsl(30, 75%, 84%)' };
+    return { name: 'Planen', color: 'hsl(55, 75%, 82%)' };
+  }
+  if (level === 2) return { name: 'Delegieren', color: 'hsl(55, 75%, 82%)' };
+  if (level === 1) return { name: 'Einplanen', color: 'hsl(80, 65%, 84%)' };
+  return { name: 'Weglassen', color: 'hsl(120, 60%, 84%)' };
 }
 const CATEGORY_DOT: Record<TodoCategory, string> = { projekt: '#2B5FAE', akquise: '#19B3C6', intern: '#7B3FB8' };
 
-/** Visual aid: open tasks in the four Eisenhower quadrants. Each quadrant shows
+/** Visual aid: open tasks in six fields (3 urgency levels × 2 importance levels). Each quadrant shows
  *  how many tasks sit there; tapping it lists them below. */
 function MatrixView(props: {
   state: AppState;
@@ -1473,7 +1482,7 @@ function MatrixView(props: {
   const { state: s, onEdit, onToggleToday, onComplete } = props;
   const [cat, setCat] = useState<'alle' | TodoCategory>('alle');
   const [query, setQuery] = useState('');
-  const [sel, setSel] = useState<{ urgent: boolean; important: boolean } | null>(null);
+  const [sel, setSel] = useState<{ level: UrgencyLevel; important: boolean } | null>(null);
   const today = localISODate();
   const q = query.trim().toLowerCase();
 
@@ -1481,12 +1490,12 @@ function MatrixView(props: {
   const inCat = s.todos.filter((t) => !t.archived && (cat === 'alle' || safeCategory(t.category) === cat));
   const matches = (t: Todo) => q === '' || (t.title + ' ' + projectName(t)).toLowerCase().includes(q);
   const visible = inCat.filter(matches);
-  const inCell = (t: Todo, urgent: boolean, important: boolean) => isUrgent(t) === urgent && isImportant(t) === important;
+  const inCell = (t: Todo, level: UrgencyLevel, important: boolean) => urgencyLevel(t) === level && isImportant(t) === important;
   const byPrio = (a: Todo, b: Todo) =>
     urgencyRank(a.urgency) + a.importance - (urgencyRank(b.urgency) + b.importance) || a.plannedMin - b.plannedMin || a.title.localeCompare(b.title, 'de');
 
-  const list = sel ? visible.filter((t) => inCell(t, sel.urgent, sel.important)).sort(byPrio) : q !== '' ? visible.slice().sort(byPrio) : null;
-  const listTitle = sel ? `${quadrant(sel.urgent, sel.important).name} · ${sel.urgent ? 'dringend' : 'nicht dringend'} × ${sel.important ? 'wichtig' : 'nicht wichtig'}` : 'Suchtreffer';
+  const list = sel ? visible.filter((t) => inCell(t, sel.level, sel.important)).sort(byPrio) : q !== '' ? visible.slice().sort(byPrio) : null;
+  const listTitle = sel ? `${quadrant(sel.level, sel.important).name} · ${MATRIX_COLS[sel.level].label} × ${sel.important ? 'wichtig' : 'nicht wichtig'}` : 'Suchtreffer';
 
   const axisLabel: CSSProperties = { fontSize: 11, color: '#5E7184', lineHeight: 1.2 };
   const axisSub: CSSProperties = { display: 'block', fontSize: 9, color: C.muted };
@@ -1514,23 +1523,23 @@ function MatrixView(props: {
         ))}
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '62px repeat(2, minmax(0, 1fr))', gap: 2 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: '62px repeat(3, minmax(0, 1fr))', gap: 2 }}>
         {MATRIX_ROWS.map((row) => (
           <Fragment key={row.label}>
             <div style={{ ...axisLabel, display: 'flex', alignItems: 'center', justifyContent: 'flex-end', textAlign: 'right', paddingRight: 6 }}>
               <span>{row.label}<span style={axisSub}>{row.sub}</span></span>
             </div>
             {MATRIX_COLS.map((col) => {
-              const quad = quadrant(col.urgent, row.important);
-              const all = inCat.filter((t) => inCell(t, col.urgent, row.important));
+              const quad = quadrant(col.level, row.important);
+              const all = inCat.filter((t) => inCell(t, col.level, row.important));
               const n = q === '' ? all.length : all.filter(matches).length;
-              const on = !!sel && sel.urgent === col.urgent && sel.important === row.important;
+              const on = !!sel && sel.level === col.level && sel.important === row.important;
               const cats = TASK_CATEGORIES.filter((c) => all.some((t) => safeCategory(t.category) === c));
               return (
                 <button
                   key={col.label}
                   type="button"
-                  onClick={() => setSel(on ? null : { urgent: col.urgent, important: row.important })}
+                  onClick={() => setSel(on ? null : { level: col.level, important: row.important })}
                   aria-label={`${quad.name}: ${n} Aufgabe${n === 1 ? '' : 'n'}`}
                   aria-pressed={on}
                   style={{
@@ -1548,7 +1557,7 @@ function MatrixView(props: {
                     cursor: 'pointer',
                   }}
                 >
-                  <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: '.06em', textTransform: 'uppercase', color: 'rgba(14,23,33,.65)' }}>{quad.name}</span>
+                  <span style={{ fontSize: 10, fontWeight: 700, letterSpacing: '.02em', textTransform: 'uppercase', color: 'rgba(14,23,33,.65)', textAlign: 'center', overflowWrap: 'anywhere' }}>{quad.name}</span>
                   <span style={{ minWidth: 30, height: 30, padding: '0 8px', borderRadius: 15, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 14, fontWeight: 700, background: n > 0 ? C.dk1 : 'rgba(255,255,255,.7)', color: n > 0 ? C.lt1 : C.muted }}>
                     {n}
                   </span>
