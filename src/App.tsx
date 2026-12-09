@@ -233,6 +233,8 @@ export default function App() {
 
   // Daily-Tasks editor sheet: null = closed, 'new' = create, Todo = edit.
   const [todoSheet, setTodoSheet] = useState<Todo | 'new' | null>(null);
+  // preselected Fristigkeit/Wichtigkeit for a new task (e.g. from a matrix field)
+  const [newPreset, setNewPreset] = useState<{ urgency: number; importance: number } | null>(null);
   // AI-Import: tasks proposed by an AI (meinGPT via MCP or pasted JSON) that
   // wait for review. Kept outside AppState – synced row by row (table ai_inbox).
   const [inbox, setInbox] = useState<InboxItem[]>(() => {
@@ -871,6 +873,10 @@ export default function App() {
           {isMatrix && (
             <MatrixView
               state={s}
+              onAdd={(preset) => {
+                setNewPreset(preset);
+                setTodoSheet('new');
+              }}
               onEdit={(t) => setTodoSheet(t)}
               onToggleToday={toggleToday}
               onComplete={requestComplete}
@@ -880,7 +886,10 @@ export default function App() {
           {isTasks && (
             <DailyTasksView
               state={s}
-              onAdd={() => setTodoSheet('new')}
+              onAdd={() => {
+                setNewPreset(null);
+                setTodoSheet('new');
+              }}
               onEdit={(t) => setTodoSheet(t)}
               onToggleToday={toggleToday}
               onComplete={requestComplete}
@@ -908,6 +917,7 @@ export default function App() {
           <TodoSheet
             key={todoSheet === 'new' ? 'new' : todoSheet.id}
             initial={todoSheet === 'new' ? null : todoSheet}
+            preset={todoSheet === 'new' ? newPreset : null}
             projects={s.projects}
             onSave={saveTodo}
             onDelete={todoSheet === 'new' ? undefined : () => deleteTodo(todoSheet.id)}
@@ -1664,13 +1674,21 @@ const CATEGORY_DOT: Record<TodoCategory, string> = { projekt: '#2B5FAE', akquise
 
 /** Visual aid: open tasks in six fields (3 urgency levels × 2 importance levels). Each quadrant shows
  *  how many tasks sit there; tapping it lists them below. */
+/** Default Fristigkeit/Wichtigkeit for a new task created from a matrix field
+ *  (the fields span several levels – these are the typical ones; urgency ids:
+ *  2 heute, 3 "2 Tage", 5 später; importance 1 high, 2 medium). */
+function matrixPreset(level: UrgencyLevel, important: boolean): { urgency: number; importance: number } {
+  return { urgency: level === 2 ? 2 : level === 1 ? 3 : 5, importance: important ? 1 : 2 };
+}
+
 function MatrixView(props: {
   state: AppState;
+  onAdd: (preset: { urgency: number; importance: number }) => void;
   onEdit: (t: Todo) => void;
   onToggleToday: (id: string) => void;
   onComplete: (id: string) => void;
 }) {
-  const { state: s, onEdit, onToggleToday, onComplete } = props;
+  const { state: s, onAdd, onEdit, onToggleToday, onComplete } = props;
   const [cat, setCat] = useState<'alle' | TodoCategory>('alle');
   const [query, setQuery] = useState('');
   const [sel, setSel] = useState<{ level: UrgencyLevel; important: boolean } | null>(null);
@@ -1789,6 +1807,15 @@ function MatrixView(props: {
               <button type="button" onClick={() => setSel(null)} aria-label="Auswahl schließen" style={{ width: 30, height: 30, background: 'transparent', color: C.muted, fontSize: 15 }}>✕</button>
             )}
           </div>
+          {sel && (
+            <button
+              type="button"
+              onClick={() => onAdd(matrixPreset(sel.level, sel.important))}
+              style={{ width: '100%', margin: '4px 0 8px', padding: '9px 12px', background: C.accent1, color: C.lt1, fontSize: 12, fontWeight: 700, letterSpacing: '.04em', textTransform: 'uppercase' }}
+            >
+              + Aufgabe in „{quadrant(sel.level, sel.important).name}“
+            </button>
+          )}
           {list.length === 0 ? (
             <div style={{ fontSize: 12, color: C.muted, padding: '4px 0' }}>Keine Aufgaben.</div>
           ) : (
@@ -2732,6 +2759,8 @@ function AIImportView(props: {
 /* ======================= TASK EDITOR ======================= */
 function TodoSheet(props: {
   initial: Todo | null;
+  /** preselected Fristigkeit/Wichtigkeit for a new task (matrix field) */
+  preset?: { urgency: number; importance: number } | null;
   projects: Project[];
   onSave: (t: Todo) => void;
   onDelete?: () => void;
@@ -2746,12 +2775,12 @@ function TodoSheet(props: {
   isFocused?: boolean;
   onClose: () => void;
 }) {
-  const { initial, projects, onSave, onDelete, onAddLog, onDeleteLog, onFocus, isFocused, onClose } = props;
+  const { initial, preset, projects, onSave, onDelete, onAddLog, onDeleteLog, onFocus, isFocused, onClose } = props;
   const [title, setTitle] = useState(initial?.title ?? '');
   const [projectId, setProjectId] = useState<string | null>(initial?.projectId ?? null);
   const [plannedMin, setPlannedMin] = useState(initial?.plannedMin ?? 30);
-  const [urgency, setUrgency] = useState(initial?.urgency ?? 2);
-  const [importance, setImportance] = useState(initial?.importance ?? 2);
+  const [urgency, setUrgency] = useState(initial?.urgency ?? preset?.urgency ?? 2);
+  const [importance, setImportance] = useState(initial?.importance ?? preset?.importance ?? 2);
   const [dueDate, setDueDate] = useState<string>(initial?.dueDate ?? '');
   const today = localISODate();
   const [zug, setZug] = useState<boolean>(initial?.zug ?? false);
