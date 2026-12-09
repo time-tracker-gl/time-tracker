@@ -67,6 +67,7 @@ create table if not exists public.todos (
   id          text primary key,                       -- client-generated id
   user_id     uuid not null default auth.uid() references auth.users (id) on delete cascade,
   title       text not null,
+  description text not null default '',                -- free-text description / details
   category    text not null,                          -- 'projekt' | 'akquise' | 'intern'
   project_id  text references public.projects (id) on delete set null,
   planned_min integer not null default 0,             -- planned duration in minutes
@@ -110,6 +111,7 @@ alter table public.todos add column if not exists goal text not null default '';
 alter table public.todos add column if not exists deliverable text not null default '';
 alter table public.todos add column if not exists customer text not null default '';
 alter table public.todos add column if not exists focused_at text;
+alter table public.todos add column if not exists description text not null default '';
 
 create index if not exists todos_user_idx on public.todos (user_id, created_at);
 
