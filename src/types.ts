@@ -108,6 +108,8 @@ export type TodoCategory = 'projekt' | 'akquise' | 'intern';
 export interface Todo {
   id: string;
   title: string;
+  /** free-text description / details below the title */
+  description?: string;
   category: TodoCategory;
   /** optional concrete project this ToDo maps to (used when handing it to the
    *  Buchungen view); null = none picked yet. */

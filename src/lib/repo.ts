@@ -224,6 +224,7 @@ export async function syncGoalPrefs(prefs: GoalPref[]): Promise<void> {
 interface DbTodo {
   id: string;
   title: string;
+  description?: string | null;
   category: string;
   project_id: string | null;
   planned_min: number;
@@ -256,6 +257,7 @@ export async function loadTodos(): Promise<Todo[]> {
   return (data as DbTodo[]).map((t) => ({
     id: t.id,
     title: t.title,
+    description: t.description ?? '',
     category: t.category as TodoCategory,
     projectId: t.project_id,
     plannedMin: t.planned_min,
@@ -296,6 +298,7 @@ export async function syncTodos(todos: Todo[]): Promise<void> {
     let rows: Record<string, unknown>[] = todos.map((t) => ({
       id: t.id,
       title: t.title,
+      description: t.description ?? '',
       category: t.category,
       project_id: t.projectId,
       planned_min: t.plannedMin,
@@ -322,7 +325,7 @@ export async function syncTodos(todos: Todo[]): Promise<void> {
     let { error } = await supabase.from('todos').upsert(rows);
     // On a DB that predates newer columns (photo, log): drop the missing column
     // named in the "42703 undefined_column" error and retry, so saving keeps working.
-    for (let attempt = 0; attempt < 10 && error && error.code === '42703'; attempt++) {
+    for (let attempt = 0; attempt < 12 && error && error.code === '42703'; attempt++) {
       const m = /column (?:"?todos"?\.)?"?(\w+)"?/i.exec(error.message);
       if (!m) break;
       const col = m[1];

@@ -159,7 +159,7 @@ function dataSignature(projects: Project[], segments: Segment[], todos: Todo[], 
   return JSON.stringify({
     p: projects.map((p) => [p.id, p.code ?? '', p.name, p.color, p.category, p.sort, p.archived ?? false]),
     s: segments.map((s) => [s.id, s.pid, s.start, s.end, s.activity, s.plannedEnd ?? null, s.checklist ?? [], s.todoId ?? null]),
-    t: todos.map((t) => [t.id, t.title, t.category, t.projectId, t.plannedMin, t.actualMin ?? null, t.completedAt ?? null, t.urgency, t.importance, t.drawing, t.photo ?? null, t.zug, t.archived, t.checklist ?? [], t.log ?? [], t.initiativeId ?? null, t.todayDay ?? null, t.todaySort ?? null, t.dueDate ?? null, t.dueAddedOn ?? null, t.goal ?? '', t.deliverable ?? '', t.customer ?? '', t.focusedAt ?? null]),
+    t: todos.map((t) => [t.id, t.title, t.description ?? '', t.category, t.projectId, t.plannedMin, t.actualMin ?? null, t.completedAt ?? null, t.urgency, t.importance, t.drawing, t.photo ?? null, t.zug, t.archived, t.checklist ?? [], t.log ?? [], t.initiativeId ?? null, t.todayDay ?? null, t.todaySort ?? null, t.dueDate ?? null, t.dueAddedOn ?? null, t.goal ?? '', t.deliverable ?? '', t.customer ?? '', t.focusedAt ?? null]),
     i: initiatives.map((i) => [i.id, i.goalId, i.name, i.description, i.priority, i.sort, i.archived ?? false]),
     g: goalPrefs.map((g) => [g.goalId, g.priority]).sort((a, b) => (a[0] < b[0] ? -1 : 1)),
   });
@@ -2777,6 +2777,7 @@ function TodoSheet(props: {
 }) {
   const { initial, preset, projects, onSave, onDelete, onAddLog, onDeleteLog, onFocus, isFocused, onClose } = props;
   const [title, setTitle] = useState(initial?.title ?? '');
+  const [description, setDescription] = useState(initial?.description ?? '');
   const [projectId, setProjectId] = useState<string | null>(initial?.projectId ?? null);
   const [plannedMin, setPlannedMin] = useState(initial?.plannedMin ?? 30);
   const [urgency, setUrgency] = useState(initial?.urgency ?? preset?.urgency ?? 2);
@@ -2852,6 +2853,7 @@ function TodoSheet(props: {
       deliverable: initial?.deliverable ?? '',
       customer: initial?.customer ?? '',
       focusedAt: initial?.focusedAt ?? null,
+      description: description.trim(),
       log,
       // Ziele 2026 were removed from the UI – a stored assignment passes through
       initiativeId: initial?.initiativeId ?? null,
@@ -2922,7 +2924,10 @@ function TodoSheet(props: {
           )}
 
           {label('Aufgabe')}
-          <textarea value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Was ist zu tun?" style={{ width: '100%', height: 64, resize: 'none', border: '1px solid #D5DBDF', padding: '11px 12px', fontSize: 15, lineHeight: 1.4, color: C.dk1, outline: 'none', background: C.lt2, userSelect: 'text', WebkitUserSelect: 'text' }} />
+          <textarea value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Was ist zu tun?" rows={1} style={{ width: '100%', height: 44, resize: 'none', border: '1px solid #D5DBDF', padding: '10px 12px', fontSize: 15, lineHeight: 1.4, color: C.dk1, outline: 'none', background: C.lt2, userSelect: 'text', WebkitUserSelect: 'text' }} />
+
+          {label('Beschreibung / Details')}
+          <textarea value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Weitere Informationen zur Aufgabe …" style={{ width: '100%', height: 110, resize: 'vertical', border: '1px solid #D5DBDF', padding: '10px 12px', fontSize: 15, lineHeight: 1.4, color: C.dk1, outline: 'none', background: C.lt2, userSelect: 'text', WebkitUserSelect: 'text' }} />
 
           {label('Log')}
           <div style={{ display: 'flex', gap: 6 }}>
